@@ -1,0 +1,37 @@
+name: Compilar para Windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Compilar
+        run: cmake --build build --config Release --parallel
+      - name: Reunir archivos
+        shell: bash
+        run: |
+          mkdir dist
+          cp "build/SampleManager_artefacts/Release/Standalone/Sample Manager.exe" dist/
+          cp -r "build/SampleManager_artefacts/Release/VST3/Sample Manager.vst3" dist/
+      - name: Crear instalador
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\SampleManager.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SampleManager-Instalador
+          path: salida/SampleManager-Instalador.exe
+      - name: Publicar descarga
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v1.0.${{ github.run_number }}" salida/SampleManager-Instalador.exe --title "Sample Manager 1.0.${{ github.run_number }}" --notes "Instalador para Windows"
