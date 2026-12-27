@@ -525,10 +525,10 @@ public:
             if (c == nullptr) { delete existing; c = new SoundCell(); }
             c->row = item;
             c->onPlay = [this, row, path] { table.selectRow (row); proc.play (juce::File (path)); };
-            c->onTogglePack = [this, key = item.packKey]
+            c->onTogglePack = [this, key = item.packKey, safe = juce::Component::SafePointer<Editor> (this)]
             {
                 if (openPacks.contains (key)) openPacks.removeString (key); else openPacks.add (key);
-                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this)] { if (safe != nullptr) safe->refresh(); });
+                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->refresh(); });
             };
             c->repaint();
             return c;
@@ -542,9 +542,9 @@ public:
                                  : column == colKey ? item.s.key : column == colComment ? item.s.comment : item.s.tag;
         c->file = item.s.file;
         c->onSelect = [this, row] { table.selectRow (row); };
-        c->onCommit = [this, path, field] (juce::String v)
+        c->onCommit = [path, field, safe = juce::Component::SafePointer<Editor> (this)] (juce::String v)
         {
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this), path, field, v]
+            juce::MessageManager::callAsync ([safe, path, field, v]
                                              { if (safe != nullptr) safe->proc.library.setField (path, field, v); });
         };
         if (! c->isBeingEdited()) c->setText (value, juce::dontSendNotification);
