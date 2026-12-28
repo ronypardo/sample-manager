@@ -36,14 +36,23 @@ void SampleManagerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
 
 void SampleManagerProcessor::play (const juce::File& file)
 {
-    transport.stop();
     transport.setSource (nullptr);
     source.reset();
-    if (auto* reader = library.formats.createReaderFor (file))
+
+    // Los samples cortos se cargan en memoria: suenan desde el primer instante, sin cortar el ataque
+    juce::AudioFormatReader* reader = nullptr;
+    const bool small = file.getSize() < 40 * 1024 * 1024;
+    juce::MemoryBlock data;
+    if (small && file.loadFileAsData (data))
+        reader = library.formats.createReaderFor (std::make_unique<juce::MemoryInputStream> (std::move (data)));
+    else
+        reader = library.formats.createReaderFor (file);
+
+    if (reader != nullptr)
     {
         const auto rate = reader->sampleRate;
         source = std::make_unique<juce::AudioFormatReaderSource> (reader, true);
-        transport.setSource (source.get(), 32768, &readAhead, rate, 2);
+        transport.setSource (source.get(), small ? 0 : 32768, small ? nullptr : &readAhead, rate, 2);
         transport.start();
     }
 }

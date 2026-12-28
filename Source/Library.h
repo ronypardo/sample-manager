@@ -28,6 +28,11 @@ public:
     void setField (const juce::String& path, const juce::String& field, const juce::String& value);
     void setFavorite (const juce::String& path, bool value);
 
+    // Mueve o renombra los archivos ORIGINALES, conservando favoritos y datos editados.
+    // Devuelve las rutas nuevas; nunca sobrescribe un archivo existente.
+    struct FileMove { juce::File from, to; };
+    juce::StringArray moveFiles (const std::vector<FileMove>& moves, bool renaming, int& failed);
+
     std::vector<Sample> snapshot() const;
     juce::StringArray getFolders() const;
     bool isScanning() const { return isThreadRunning(); }

@@ -20,8 +20,8 @@ const char* const fieldTitles[6] = { "Nombre", "Autor", "BPM", "Nota", "Comentar
 // Las etiquetas fijas de la cabecera del boceto
 const char* const chipNames[10] = { "Bass", "Drums", "Kick", "Snare", "Percusi\xc3\xb3n", "Synth", "Voz", "Guitarra", "Limpio", "Seco" };
 
-constexpr int headerHeight = 124, bottomHeight = 92, sideWidth = 200, metaWidth = 288,
-              columnsHeight = 46, rowHeight = 65, similarStrip = 68;
+constexpr int headerBase = 104, chipRowStep = 32, chipWidth = 68, chipHeight = 26, bottomHeight = 92, sideWidth = 200, metaWidth = 288,
+              columnsHeight = 46, rowHeight = 65, similarStrip = 60;
 
 // Tamanos en puntos, como los px del boceto
 juce::Font font (float size, bool bold = false)
@@ -126,7 +126,9 @@ struct Row
 {
     Sample s;
     bool pack = false, open = false, child = false;
+    int count = 1;
     juce::String packKey;
+    juce::StringArray members;   // archivos que representa un pack cerrado
 };
 
 struct Theme : juce::LookAndFeel_V4
@@ -236,23 +238,28 @@ struct TitleButton : juce::Button
 struct CheckLabel : juce::Button
 {
     juce::Colour ink = juce::Colours::white;
-    CheckLabel() : juce::Button ("Metadatos") { setClickingTogglesState (true); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    explicit CheckLabel (const juce::String& label) : juce::Button (label) { setClickingTogglesState (true); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void paintButton (juce::Graphics& g, bool, bool) override
     {
         drawCheckbox (g, { 0.0f, (float) getHeight() * 0.5f - 10.0f, 20.0f, 20.0f }, getToggleState());
         g.setColour (ink);
         g.setFont (font (13.0f));
-        g.drawText ("Metadatos", getLocalBounds().withTrimmedLeft (28), juce::Justification::centredLeft, false);
+        g.drawText (getName(), getLocalBounds().withTrimmedLeft (28), juce::Justification::centredLeft, false);
     }
 };
 
 // Texto editable: doble clic edita; arrastrar saca el archivo del programa
+struct RowEvents
+{
+    std::function<void (const juce::MouseEvent&)> press, drag, release;
+};
+
 struct EditCell : juce::Label
 {
+    RowEvents events;
     juce::String raw;
     bool showDash = true;
     juce::File file;
-    std::function<void()> onSelect;
     std::function<void (juce::String)> onCommit;
 
     EditCell()
@@ -284,15 +291,22 @@ struct EditCell : juce::Label
             if (auto* cell = dynamic_cast<EditCell*> (safe.getComponent())) if (! cell->isBeingEdited()) cell->display();
         });
     }
-    void mouseDown (const juce::MouseEvent& e) override { if (onSelect) onSelect(); juce::Label::mouseDown (e); }
-    void mouseDrag (const juce::MouseEvent& e) override { if (! isBeingEdited() && e.getDistanceFromDragStart() > 6) dragOut (file, this); }
+    void mouseDown (const juce::MouseEvent& e) override { if (events.press) events.press (e); juce::Label::mouseDown (e); }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (isBeingEdited()) return;
+        if (events.drag) events.drag (e);
+        else if (e.getDistanceFromDragStart() > 6) dragOut (file, this);
+    }
+    void mouseUp (const juce::MouseEvent& e) override { if (events.release) events.release (e); juce::Label::mouseUp (e); }
 };
 
 struct SoundCell : juce::Component
 {
     Row row;
-    std::function<void()> onPlay, onTogglePack;
-    bool dragged = false;
+    RowEvents events;
+    std::function<void()> onTogglePack;
+    bool onCap = false;
 
     SoundCell() { setMouseCursor (juce::MouseCursor::DraggingHandCursor); }
 
@@ -305,9 +319,12 @@ struct SoundCell : juce::Component
 
         if (row.pack)
         {
-            auto cap = r.removeFromLeft (44);
-            for (float x : { 14.0f, 7.5f, 1.0f })
+            // dos muestras = dos capas; tres o mas = tres capas
+            const int layers = juce::jmin (3, row.count);
+            auto cap = r.removeFromLeft (layers == 2 ? 37.5f : 44.0f);
+            for (int layer = layers - 1; layer >= 0; --layer)
             {
+                const float x = 1.0f + 6.5f * (float) layer;
                 juce::Rectangle<float> pill (cap.getX() + x, cap.getY() + 1, 28.0f, h - 2);
                 g.setColour (colour);
                 g.fillRoundedRectangle (pill, 14.0f);
@@ -353,17 +370,16 @@ struct SoundCell : juce::Component
         drawWave (g, row.s.peaks, inner.withSizeKeepingCentre (inner.getWidth(), 36.0f), 2.45f, 1.4f);
     }
 
-    void mouseDown (const juce::MouseEvent&) override { dragged = false; }
-    void mouseDrag (const juce::MouseEvent& e) override
+    void mouseDown (const juce::MouseEvent& e) override
     {
-        if (! dragged && e.getDistanceFromDragStart() > 6) { dragged = true; dragOut (row.s.file, this); }
+        onCap = row.pack && ! e.mods.isPopupMenu() && e.x < (row.child ? 18 : 0) + 46;
+        if (! onCap && events.press) events.press (e);
     }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! onCap && events.drag) events.drag (e); }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (dragged) return;
-        const int capEnd = (row.child ? 18 : 0) + 46;
-        if (row.pack && e.x < capEnd) { if (onTogglePack) onTogglePack(); }
-        else if (onPlay) onPlay();
+        if (! onCap) { if (events.release) events.release (e); }
+        else if (e.getDistanceFromDragStart() <= 6 && onTogglePack) onTogglePack();
     }
 };
 
@@ -371,12 +387,14 @@ struct StarCell : juce::Component
 {
     bool on = false;
     std::function<void()> onClick;
+    RowEvents events;
     StarCell() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void paint (juce::Graphics& g) override
     {
         drawStar (g, getLocalBounds().toFloat().withSizeKeepingCentre (20, 20), on, on ? gold : juce::Colour (0xff8d98b5));
     }
-    void mouseUp (const juce::MouseEvent&) override { if (onClick) onClick(); }
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && events.press) events.press (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() && onClick) onClick(); }
 };
 
 // Reparto de columnas: fijas + flexibles (Nombre 1.4, Autor 0.8, Comentario 1.2)
@@ -386,13 +404,12 @@ struct Columns
 
     Columns (int width, const bool* visible)
     {
+        // Los anchos se calculan como si estuvieran todas; el hueco de las ocultas se lo queda Nombre
         const int fixed[6] = { 0, 0, 44, 40, 0, 68 };
         const float flex[6] = { 1.4f, 0.8f, 0.0f, 0.0f, 1.2f, 0.0f };
-        const float minimum[6] = { 90.0f, 60.0f, 0.0f, 0.0f, 80.0f, 0.0f };
-        int used = 32 + 44 + 10 + 220, soundWidth = 220;
-        float total = 0, needed = 0;
-        for (int i = 0; i < 6; ++i)
-            if (visible[i]) { used += 10 + fixed[i]; total += flex[i]; needed += minimum[i]; }
+        const float total = 3.4f, needed = 230.0f;
+        const int used = 32 + 44 + 10 + 220 + 6 * 10 + 44 + 40 + 68;
+        int soundWidth = 220;
         float room = (float) (width - used);
         if (room < needed)
         {
@@ -400,13 +417,18 @@ struct Columns
             soundWidth -= cut;
             room += (float) cut;
         }
-        int x = 16;
-        auto next = [&x] (int w) { juce::Range<int> r (x, x + w); x += w + 10; return r; };
-        star = next (44);
-        sound = next (soundWidth);
-        for (int i = 0; i < 6; ++i)
-            if (visible[i])
-                field[i] = next (flex[i] > 0 ? juce::jmax (30, (int) (room * flex[i] / juce::jmax (1.0f, total))) : fixed[i]);
+        star = { 16, 60 };
+        sound = { 70, 70 + soundWidth };
+        const int firstX = sound.getEnd() + 10;
+        int right = width - 16;
+        for (int i = 5; i >= 1; --i)
+        {
+            if (! visible[i]) continue;
+            const int w = flex[i] > 0 ? juce::jmax (30, (int) (room * flex[i] / total)) : fixed[i];
+            field[i] = { right - w, right };
+            right -= w + 10;
+        }
+        field[0] = { firstX, juce::jmax (firstX + 30, right) };
     }
 };
 
@@ -417,7 +439,7 @@ struct RowView : juce::Component
     EditCell cells[6];
     bool visible[6] = {};
     bool selected = false;
-    std::function<void()> onSelect;
+    RowEvents events;
 
     RowView()
     {
@@ -456,20 +478,23 @@ struct RowView : juce::Component
             g.drawRoundedRectangle ((float) c.field[5].getStart() + 0.5f, 19.5f, (float) c.field[5].getLength() - 1, 25.0f, 10.0f, 1.0f);
         }
     }
-    void mouseDown (const juce::MouseEvent&) override { if (onSelect) onSelect(); }
+    void mouseDown (const juce::MouseEvent& e) override { if (events.press) events.press (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (events.drag) events.drag (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (events.release) events.release (e); }
 };
 
 // Barra de columnas: clic derecho para mostrar u ocultar
 struct ColumnBar : juce::Component
 {
     bool visible[6] = { true, true, true, true, true, true };
+    int rowWidth = 0;   // ancho real de las filas, para que coincidan
     std::function<void (int)> onMenu;
     void paint (juce::Graphics& g) override
     {
         g.fillAll (panel);
         g.setColour (line);
         g.fillRect (0, getHeight() - 1, getWidth(), 1);
-        const Columns c (getWidth(), visible);
+        const Columns c (rowWidth > 0 ? rowWidth : getWidth(), visible);
         g.setColour (muted);
         g.setFont (font (13.0f));
         auto draw = [&] (const juce::String& t, juce::Range<int> r)
@@ -589,11 +614,56 @@ struct ColumnCard : juce::Component
     }
 };
 
+struct RenameCard : juce::Component
+{
+    int count = 0;
+    juce::TextEditor name;
+    Pill cancel { "Cancelar" }, accept { "Renombrar" };
+
+    RenameCard()
+    {
+        name.setFont (font (14.0f));
+        name.setJustification (juce::Justification::centredLeft);
+        name.setIndents (12, 0);
+        name.onTextChange = [this] { repaint(); };
+        accept.look (accent, juce::Colours::transparentBlack, juce::Colour (0xff0c1f1a));
+        accept.bold = true;
+        addAndMakeVisible (name);
+        addAndMakeVisible (cancel);
+        addAndMakeVisible (accept);
+    }
+    void resized() override
+    {
+        name.setBounds (20, 52, getWidth() - 40, 44);
+        accept.setBounds (getWidth() - 20 - 112, getHeight() - 60, 112, 40);
+        cancel.setBounds (accept.getX() - 8 - 96, accept.getY(), 96, 40);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (hover);
+        g.fillRoundedRectangle (r, 16.0f);
+        g.setColour (edge);
+        g.drawRoundedRectangle (r, 16.0f, 1.0f);
+        g.setColour (fg);
+        g.setFont (font (15.0f, true));
+        g.drawText ("Renombrar " + juce::String (count) + " sonidos", 20, 16, getWidth() - 40, 24, juce::Justification::centredLeft);
+        const auto base = name.getText().trim();
+        g.setFont (font (13.0f));
+        g.setColour (muted);
+        g.drawText (tr8 ("Quedar\xc3\xa1n: ") + base + " 01, " + base + tr8 (" 02\xe2\x80\xa6"), 20, 104, getWidth() - 40, 20,
+                    juce::Justification::centredLeft);
+        g.drawText ("Cambia el nombre de los archivos originales.", 20, 126, getWidth() - 40, 20, juce::Justification::centredLeft);
+    }
+};
+
 struct BigWave : juce::Component
 {
     Sample sample;
     double progress = 0;
+    std::function<void (juce::File)> onMenu;
     BigWave() { setMouseCursor (juce::MouseCursor::DraggingHandCursor); }
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && onMenu) onMenu (sample.file); }
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat();
@@ -626,12 +696,13 @@ struct FolderList : juce::ListBoxModel
 {
     juce::StringArray folders;
     std::vector<int> counts;   // [0] = todos
-    int chosen = 0;
+    int chosen = 0, dropRow = -1;
     std::function<void (int)> onPick, onMenu;
     int getNumRows() override { return folders.size() + 1; }
     void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool) override
     {
         if (row == chosen) { g.setColour (hover); g.fillRoundedRectangle (0, 0, (float) w, (float) h - 4, 6); }
+        if (row == dropRow) { g.setColour (accent); g.drawRoundedRectangle (1.0f, 1.0f, (float) w - 2, (float) h - 6, 6.0f, 2.0f); }
         g.setFont (font (13.0f));
         g.setColour (fg);
         g.drawText (row == 0 ? juce::String ("Todos") : juce::File (folders[row - 1]).getFileName(), 10, 0, w - 54, h - 4,
@@ -750,15 +821,16 @@ struct SimilarCard : juce::Component
     Sample s;
     int match = 0;
     StarCell star;
-    bool dragged = false;
+    bool dragged = false, selected = false;
     std::function<void()> onPlay;
+    std::function<void (juce::File)> onMenu;
 
     SimilarCard() { addAndMakeVisible (star); setMouseCursor (juce::MouseCursor::DraggingHandCursor); }
     void resized() override { star.setBounds (12, 10, 44, 44); }
     juce::Rectangle<int> waveArea() const { return { 296, 10, juce::jmax (0, getWidth() - 308), 44 }; }
     void paint (juce::Graphics& g) override
     {
-        g.setColour (panel);
+        g.setColour (selected ? selectedRow : panel);
         g.fillRoundedRectangle (getLocalBounds().toFloat(), 10.0f);
         g.setColour (accent);
         g.setFont (font (14.0f, true));
@@ -780,12 +852,12 @@ struct SimilarCard : juce::Component
         g.setColour (juce::Colours::white);
         drawWave (g, s.peaks, w.reduced (10.0f, 6.0f), 4.0f, 1.6f);
     }
-    void mouseDown (const juce::MouseEvent&) override { dragged = false; }
+    void mouseDown (const juce::MouseEvent& e) override { dragged = false; if (e.mods.isPopupMenu() && onMenu) onMenu (s.file); }
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (! dragged && e.getDistanceFromDragStart() > 6) { dragged = true; dragOut (s.file, this); }
     }
-    void mouseUp (const juce::MouseEvent&) override { if (! dragged && onPlay) onPlay(); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! dragged && ! e.mods.isPopupMenu() && onPlay) onPlay(); }
 };
 
 struct SimilarPage : juce::Component
@@ -793,8 +865,10 @@ struct SimilarPage : juce::Component
     Sample reference;
     Pill back { "Volver a la biblioteca" };
     juce::OwnedArray<SimilarCard> cards;
+    std::function<bool (const juce::KeyPress&)> onKey;
 
-    SimilarPage() { addAndMakeVisible (back); }
+    SimilarPage() { addAndMakeVisible (back); setWantsKeyboardFocus (true); }
+    bool keyPressed (const juce::KeyPress& key) override { return onKey && onKey (key); }
     void layout (int width, int minHeight)
     {
         const int cardWidth = (width - 64 - 8) / 2;
@@ -849,6 +923,11 @@ public:
         search.onTextChange = [this] { refresh(); };
         addAndMakeVisible (search);
 
+        if (auto* saved = proc.library.getSetting ("searches", {}).getArray())
+            for (auto& value : *saved) searches.add (value.toString());
+        search.onReturnKey = [this] { rememberSearch (true); };
+        search.onFocusLost = [this] { rememberSearch (false); };
+
         for (auto* b : { &bpmButton, &keyButton, &loopButton, &shotButton, &favButton, &addButton, &similarButton })
             addAndMakeVisible (b);
         bpmButton.onClick = [this] { showBpmMenu(); };
@@ -879,7 +958,7 @@ public:
         playButton.onClick = [this]
         {
             if (proc.transport.isPlaying()) proc.stop();
-            else if (selected.isNotEmpty()) proc.play (juce::File (selected));
+            else if (selected.isNotEmpty()) audition (selected);
         };
         addAndMakeVisible (playButton);
 
@@ -916,15 +995,36 @@ public:
         meta.onEdit = [this] (juce::String field, juce::String value) { setFieldLater (selected, field, value); };
         addChildComponent (meta);
         addAndMakeVisible (bigWave);
+        bigWave.onMenu = [this] (juce::File f) { showFileMenu (f, false); };
+
+        table.setMultipleSelectionEnabled (true);
+        showFolders = (bool) proc.library.getSetting ("folders", true);
+        foldersButton.setToggleState (showFolders, juce::dontSendNotification);
+        foldersButton.onClick = [this]
+        {
+            showFolders = foldersButton.getToggleState();
+            proc.library.setSetting ("folders", showFolders);
+            resized();
+        };
+        addAndMakeVisible (foldersButton);
+        dragHint.setFont (font (13.0f, true));
+        dragHint.setJustificationType (juce::Justification::centred);
+        dragHint.setColour (juce::Label::backgroundColourId, hover);
+        dragHint.setColour (juce::Label::outlineColourId, accent);
+        dragHint.setInterceptsMouseClicks (false, false);
+        addChildComponent (dragHint);
 
         similarView.setViewedComponent (&similarPage, false);
+        similarView.setWantsKeyboardFocus (false);
+        similarPage.onKey = [this] (const juce::KeyPress& key) { return keyPressed (key); };
+        setWantsKeyboardFocus (true);
         similarView.setScrollBarsShown (true, false);
         similarPage.back.onClick = [this] { similarTo.clear(); refresh(); resized(); };
         addChildComponent (similarView);
 
         proc.library.addChangeListener (this);
         setResizable (true, proc.wrapperType != juce::AudioProcessor::wrapperType_Standalone);
-        setResizeLimits (1060, 600, 2600, 1600);
+        setResizeLimits (1160, 600, 2600, 1600);
         int height = 900;
         if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
             height = juce::jlimit (600, 900, display->userArea.getHeight() - 60);
@@ -951,6 +1051,8 @@ public:
             if (safe == nullptr) return;
             if (auto* window = safe->findParentComponentOfClass<juce::DocumentWindow>())
                 if (! window->isUsingNativeTitleBar()) window->setUsingNativeTitleBar (true);
+            if (auto* editor = dynamic_cast<Editor*> (safe.getComponent()))
+                if (editor->isShowing()) editor->table.grabKeyboardFocus();
         });
     }
 
@@ -963,11 +1065,20 @@ public:
     }
     void fileDragEnter (const juce::StringArray&, int, int) override { dropping = true; repaint(); }
     void fileDragExit (const juce::StringArray&) override { dropping = false; repaint(); }
-    void filesDropped (const juce::StringArray& files, int, int) override
+    void filesDropped (const juce::StringArray& files, int x, int y) override
     {
         dropping = false;
         repaint();
-        proc.library.addPaths (files);
+        const int folder = folderRowAt ({ x, y });
+        bool ours = folder > 0;
+        for (auto& p : files)
+        {
+            bool known = false;
+            for (auto& s : all) known = known || s.file == juce::File (p);
+            ours = ours && known;
+        }
+        if (ours) moveTo (files, juce::File (folderModel.folders[folder - 1]));
+        else proc.library.addPaths (files);
     }
 
     void paint (juce::Graphics& g) override
@@ -976,10 +1087,12 @@ public:
         g.setColour (juce::Colour (headerColours[colour].back));
         g.fillRect (0, 0, getWidth(), headerHeight);
         g.setColour (bottomBg);
-        g.fillRect (0, getHeight() - bottomHeight, getWidth(), bottomHeight);
+        const int left = showFolders ? sideWidth : 0;
+        g.fillRect (left, getHeight() - bottomHeight, getWidth() - left, bottomHeight);
         g.setColour (line);
-        g.fillRect (0, getHeight() - bottomHeight, getWidth(), 1);
-        g.fillRect (sideWidth - 1, headerHeight, 1, getHeight() - headerHeight - bottomHeight);
+        g.fillRect (left, getHeight() - bottomHeight, getWidth() - left, 1);
+        if (! showFolders) return;
+        g.fillRect (sideWidth - 1, headerHeight, 1, getHeight() - headerHeight);
         g.setColour (muted);
         g.setFont (font (13.0f, true));
         g.drawText ("Carpetas", 16, headerHeight + 16, 160, 18, juce::Justification::centredLeft);
@@ -992,7 +1105,7 @@ public:
             g.setColour (muted);
             g.setFont (font (16.0f));
             const juce::String message = proc.library.isScanning() ? juce::String ("Leyendo tus audios...")
-                : all.empty() ? tr8 ("Arrastra aqu\xc3\xad carpetas o audios\no usa \"+ Agregar carpeta\"")
+                : all.empty() ? tr8 ("Arrastra aqu\xc3\xad carpetas o audios\no usa \"+ Agregar\"")
                               : juce::String ("No hay sonidos con estos filtros");
             g.drawFittedText (message, tableArea, juce::Justification::centred, 2);
         }
@@ -1005,38 +1118,43 @@ public:
 
     void resized() override
     {
-        overlay.reset();
-        settingsCard.reset();
-        columnCard.reset();
-        title.open = false;
+        if (renameCard == nullptr)   // la ventana de renombrar no se cierra si la lista se actualiza
+        {
+            overlay.reset();
+            settingsCard.reset();
+            columnCard.reset();
+            title.open = false;
+        }
 
         auto r = getLocalBounds();
-        r.removeFromTop (headerHeight);
 
         auto top = juce::Rectangle<int> (16, 12, getWidth() - 32, 44);
-        title.setBounds (top.removeFromLeft (208));
+        title.setBounds (top.removeFromLeft (192));
         top.removeFromLeft (12);
         auto fromRight = [&top] (juce::Component& c, int w) { c.setBounds (top.removeFromRight (w)); top.removeFromRight (12); };
         fromRight (metaButton, 92);
+        fromRight (foldersButton, 86);
         fromRight (favButton, favButton.idealWidth());
         fromRight (shotButton, shotButton.idealWidth());
         fromRight (loopButton, loopButton.idealWidth());
         fromRight (keyButton, keyButton.idealWidth());
         fromRight (bpmButton, bpmButton.idealWidth());
         search.setBounds (top);
-        layoutChips();
+        headerHeight = layoutChips();
+        r.removeFromTop (headerHeight);
 
+        auto side = r.removeFromLeft (showFolders ? sideWidth : 0);
         auto bottom = r.removeFromBottom (bottomHeight);
-        playButton.setBounds (16, bottom.getY() + 22, 48, 48);
-        bigWave.setBounds (80, bottom.getY() + 18, getWidth() - 96, 56);
-
-        auto side = r.removeFromLeft (sideWidth);
+        playButton.setBounds (bottom.getX() + 16, bottom.getY() + 22, 48, 48);
+        bigWave.setBounds (bottom.getX() + 80, bottom.getY() + 18, bottom.getWidth() - 96, 56);
         side.removeFromTop (45);
         side = side.withTrimmedLeft (16).withTrimmedRight (17).withTrimmedBottom (12);
         const int foldersHeight = juce::jmin (folderModel.getNumRows() * 48, juce::jmax (48, side.getHeight() - 52));
         folderBox.setBounds (side.removeFromTop (foldersHeight));
         side.removeFromTop (4);
         addButton.setBounds (side.removeFromTop (44));
+        folderBox.setVisible (showFolders);
+        addButton.setVisible (showFolders);
 
         meta.setVisible (showMeta && similarTo.isEmpty());
         if (showMeta) meta.setBounds (r.removeFromRight (metaWidth));
@@ -1050,6 +1168,12 @@ public:
             similarView.toFront (false);
             similarPage.layout (getWidth() - similarView.getScrollBarThickness(), getHeight());
         }
+        if (overlay != nullptr)
+        {
+            overlay->setBounds (getLocalBounds());
+            if (renameCard != nullptr) renameCard->setCentrePosition (getLocalBounds().getCentre());
+            overlay->toFront (false);
+        }
         repaint();
     }
 
@@ -1058,9 +1182,265 @@ public:
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override {}
     void selectedRowsChanged (int row) override
     {
-        if (row < 0 || row >= (int) rows.size()) return;
-        show (rows[(size_t) row].s);
+        if (syncing) return;
+        marked = selectedPaths();
+        if (row >= 0 && row < (int) rows.size() && table.isRowSelected (row))
+        {
+            show (rows[(size_t) row].s);
+            if (! byMouse) audition (selected);
+        }
         table.updateContent();
+    }
+
+    juce::StringArray rowPaths (int row) const
+    {
+        const auto& item = rows[(size_t) row];
+        if (item.pack && ! item.open) return item.members;
+        return juce::StringArray (item.s.file.getFullPathName());
+    }
+
+    juce::StringArray selectedPaths() const
+    {
+        juce::StringArray result;
+        const auto set = table.getSelectedRows();
+        for (int i = 0; i < set.size(); ++i)
+            if (set[i] >= 0 && set[i] < (int) rows.size()) result.addArray (rowPaths (set[i]));
+        return result;
+    }
+
+    // Raton sobre una fila, como en Windows: clic, Ctrl+clic, Shift+clic, clic derecho y arrastre
+    void pressRow (int row, const juce::MouseEvent& e)
+    {
+        if (row < 0 || row >= (int) rows.size()) return;
+        pressedRow = row;
+        pressedWasSelected = table.isRowSelected (row);
+        dragging = externalDrag = false;
+        const auto item = rows[(size_t) row];
+        byMouse = true;
+        if (! pressedWasSelected) table.selectRowsBasedOnModifierKeys (row, e.mods, false);
+        byMouse = false;
+        table.grabKeyboardFocus();
+        if (e.mods.isPopupMenu()) { showFileMenu (item.s.file, true); return; }
+        if (table.isRowSelected (row) && ! (pressedWasSelected && e.mods.isCommandDown()))
+        {
+            show (item.s);
+            audition (item.s.file.getFullPathName());
+        }
+    }
+
+    // Mientras el raton siga dentro del programa se puede soltar en una carpeta;
+    // al salir de la ventana pasa a ser un arrastre de Windows (hacia el DAW o el Explorador)
+    void dragRow (const juce::MouseEvent& e)
+    {
+        if (externalDrag || e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 6) return;
+        if (pressedRow < 0 || pressedRow >= (int) rows.size()) return;
+        dragging = true;
+        auto paths = table.isRowSelected (pressedRow) ? selectedPaths() : rowPaths (pressedRow);
+        const auto pos = e.getEventRelativeTo (this).getPosition();
+
+        if (! getLocalBounds().contains (pos))
+        {
+            externalDrag = true;
+            endDragHint();
+            if (table.getNumSelectedRows() <= 1)
+                paths = juce::StringArray (rows[(size_t) pressedRow].s.file.getFullPathName());
+            juce::DragAndDropContainer::performExternalDragDropOfFiles (paths, false, e.eventComponent);
+            return;
+        }
+        folderModel.dropRow = folderRowAt (pos);
+        folderBox.repaint();
+        dragHint.setText ((folderModel.dropRow > 0 ? "Mover " : "") + juce::String (paths.size())
+                              + (paths.size() == 1 ? " sonido" : " sonidos"), juce::dontSendNotification);
+        dragHint.setBounds (pos.x + 14, pos.y + 10, 150, 28);
+        dragHint.setVisible (true);
+        dragHint.toFront (false);
+    }
+
+    void releaseRow (const juce::MouseEvent& e)
+    {
+        if (dragging)
+        {
+            const int folder = externalDrag ? -1 : folderRowAt (e.getEventRelativeTo (this).getPosition());
+            const auto paths = pressedRow >= 0 && pressedRow < (int) rows.size()
+                                   ? (table.isRowSelected (pressedRow) ? selectedPaths() : rowPaths (pressedRow))
+                                   : juce::StringArray();
+            dragging = false;
+            endDragHint();
+            if (folder > 0 && ! paths.isEmpty())
+                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this), paths,
+                                                  dir = juce::File (folderModel.folders[folder - 1])]
+                                                 { if (safe != nullptr) safe->moveTo (paths, dir); });
+            return;
+        }
+        if (pressedWasSelected && ! e.mods.isPopupMenu() && pressedRow < (int) rows.size())
+        {
+            byMouse = true;
+            table.selectRowsBasedOnModifierKeys (pressedRow, e.mods, true);
+            byMouse = false;
+        }
+    }
+
+    void endDragHint()
+    {
+        dragHint.setVisible (false);
+        folderModel.dropRow = -1;
+        folderBox.repaint();
+    }
+
+    int folderRowAt (juce::Point<int> position)
+    {
+        if (! showFolders || similarTo.isNotEmpty()) return -1;
+        const auto p = folderBox.getLocalPoint (this, position);
+        if (! folderBox.getLocalBounds().contains (p)) return -1;
+        const int row = folderBox.getRowContainingPosition (p.x, p.y);
+        return row > 0 && row <= folderModel.folders.size() ? row : -1;
+    }
+
+    void moveTo (const juce::StringArray& paths, const juce::File& folder)
+    {
+        std::vector<Library::FileMove> moves;
+        for (auto& p : paths)
+        {
+            const juce::File from (p);
+            if (from.getParentDirectory() != folder) moves.push_back ({ from, folder.getChildFile (from.getFileName()) });
+        }
+        if (moves.empty()) return;
+        applyMoves (moves, false);
+    }
+
+    void applyMoves (const std::vector<Library::FileMove>& moves, bool renaming)
+    {
+        proc.stop();
+        int failed = 0;
+        const auto result = proc.library.moveFiles (moves, renaming, failed);
+        marked = result;
+        if (! result.isEmpty()) selected = result[0];
+        reload();
+        if (failed > 0)
+            juce::NativeMessageBox::showAsync (juce::MessageBoxOptions()
+                .withIconType (juce::MessageBoxIconType::WarningIcon)
+                .withTitle ("Sample Manager")
+                .withMessage ("No se pudieron cambiar " + juce::String (failed)
+                              + tr8 (" archivos. Puede que est\xc3\xa9n abiertos en otro programa."))
+                .withButton ("OK")
+                .withAssociatedComponent (this), nullptr);
+    }
+
+    void showFileMenu (const juce::File& file, bool fromList)
+    {
+        if (! file.existsAsFile()) return;
+        juce::PopupMenu m;
+        m.setLookAndFeel (&theme);
+        m.addItem (tr8 ("Abrir ubicaci\xc3\xb3n en Windows"), [file] { file.revealToUser(); });
+        const auto paths = fromList ? selectedPaths() : juce::StringArray();
+        if (paths.size() > 1)
+            m.addItem ("Renombrar " + juce::String (paths.size()) + " sonidos...",
+                       [safe = juce::Component::SafePointer<Editor> (this), paths]
+                       { if (safe != nullptr) safe->showRename (paths); });
+        m.showMenuAsync (juce::PopupMenu::Options().withStandardItemHeight (32));
+    }
+
+    // Nombre propuesto: lo que tienen en comun los nombres originales
+    static juce::String commonName (const juce::StringArray& paths)
+    {
+        const juce::File first (paths[0]);
+        auto base = first.getFileNameWithoutExtension();
+        for (auto& p : paths)
+        {
+            const auto other = juce::File (p).getFileNameWithoutExtension();
+            int i = 0;
+            while (i < base.length() && i < other.length()
+                   && juce::CharacterFunctions::toLowerCase (base[i]) == juce::CharacterFunctions::toLowerCase (other[i])) ++i;
+            base = base.substring (0, i);
+        }
+        base = base.trimCharactersAtEnd ("0123456789 _-#(.");
+        if (base.length() < 2) base = first.getFileNameWithoutExtension().trimCharactersAtEnd ("0123456789 _-#(.");
+        return base.length() < 2 ? first.getParentDirectory().getFileName() : base;
+    }
+
+    void showRename (const juce::StringArray& paths)
+    {
+        overlay.reset();
+        settingsCard.reset();
+        columnCard.reset();
+        renameCard = std::make_unique<RenameCard>();
+        renameCard->count = paths.size();
+        renameCard->name.setText (commonName (paths), false);
+        renameCard->setSize (400, 220);
+        renameCard->setCentrePosition (getLocalBounds().getCentre());
+        const juce::Component::SafePointer<Editor> safe (this);
+        const auto accept = [safe, paths]
+        {
+            juce::MessageManager::callAsync ([safe, paths] { if (safe != nullptr) safe->renameAll (paths); });
+        };
+        renameCard->accept.onClick = accept;
+        renameCard->name.onReturnKey = accept;
+        renameCard->cancel.onClick = [this] { closeMenus(); };
+        renameCard->name.onEscapeKey = [this] { closeMenus(); };
+        openOverlay (*renameCard);
+        // El foco se pide cuando el menu ya se ha cerrado del todo
+        juce::Timer::callAfterDelay (120, [safe]
+        {
+            if (safe == nullptr || safe->renameCard == nullptr) return;
+            safe->renameCard->name.grabKeyboardFocus();
+            safe->renameCard->name.selectAll();
+        });
+    }
+
+    void renameAll (const juce::StringArray& paths)
+    {
+        if (renameCard == nullptr) return;
+        const auto base = juce::File::createLegalFileName (renameCard->name.getText().trim()).trim();
+        if (base.isEmpty()) return;
+        overlay.reset();
+        renameCard.reset();
+        std::vector<Library::FileMove> moves;
+        const int digits = paths.size() > 99 ? 3 : 2;
+        for (int i = 0; i < paths.size(); ++i)
+        {
+            const juce::File from (paths[i]);
+            const auto name = base + " " + juce::String (i + 1).paddedLeft ('0', digits) + from.getFileExtension();
+            moves.push_back ({ from, from.getSiblingFile (name) });
+        }
+        applyMoves (moves, true);
+        table.grabKeyboardFocus();
+    }
+
+    void audition (const juce::String& path)
+    {
+        playingPath = path;
+        proc.play (juce::File (path));
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        const bool up = key == juce::KeyPress::upKey, down = key == juce::KeyPress::downKey;
+        if (similarTo.isNotEmpty())
+        {
+            int step = up ? -2 : down ? 2 : key == juce::KeyPress::leftKey ? -1 : key == juce::KeyPress::rightKey ? 1 : 0;
+            auto& cards = similarPage.cards;
+            if (step == 0 || cards.isEmpty()) return false;
+            chooseSimilar (similarIndex < 0 ? 0 : juce::jlimit (0, cards.size() - 1, similarIndex + step));
+            return true;
+        }
+        if ((! up && ! down) || rows.empty()) return false;
+        const int current = table.getSelectedRow();
+        table.selectRow (juce::jlimit (0, (int) rows.size() - 1, current < 0 ? 0 : current + (up ? -1 : 1)));
+        table.grabKeyboardFocus();
+        return true;
+    }
+
+    void chooseSimilar (int index)
+    {
+        auto& cards = similarPage.cards;
+        if (index < 0 || index >= cards.size()) return;
+        similarIndex = index;
+        for (int i = 0; i < cards.size(); ++i) { cards[i]->selected = i == index; cards[i]->repaint(); }
+        const auto area = cards[index]->getBounds();
+        const int top = similarView.getViewPositionY(), height = similarView.getViewHeight();
+        if (area.getY() < top) similarView.setViewPosition (0, area.getY() - 12);
+        else if (area.getBottom() > top + height) similarView.setViewPosition (0, area.getBottom() + 12 - height);
+        audition (cards[index]->s.file.getFullPathName());
     }
 
     juce::Component* refreshComponentForRow (int row, bool, juce::Component* existing) override
@@ -1079,12 +1459,13 @@ public:
             if (cell.file != item.s.file && cell.isBeingEdited()) cell.hideEditor (true);
             view->visible[i] = columnBar.visible[i];
             cell.file = item.s.file;
-            cell.onSelect = [this, row] { table.selectRow (row); };
+            cell.events = rowEvents (row);
             cell.onCommit = [safe, path, i] (juce::String v) { if (safe != nullptr) safe->setFieldLater (path, fieldKeys[i], v); };
             cell.set (fieldOf (item.s, i));
         }
-        view->selected = path == selected;
-        view->onSelect = [this, row] { table.selectRow (row); };
+        view->selected = table.isRowSelected (row);
+        view->events = rowEvents (row);
+        view->star.events = view->events;
 
         view->star.on = item.s.favorite;
         view->star.onClick = [safe, path, on = item.s.favorite]
@@ -1092,7 +1473,7 @@ public:
             juce::MessageManager::callAsync ([safe, path, on] { if (safe != nullptr) safe->proc.library.setFavorite (path, ! on); });
         };
         view->sound.row = item;
-        view->sound.onPlay = [this, row, path] { table.selectRow (row); proc.play (juce::File (path)); };
+        view->sound.events = view->events;
         view->sound.onTogglePack = [safe, key = item.packKey]
         {
             juce::MessageManager::callAsync ([safe, key]
@@ -1110,6 +1491,13 @@ public:
     }
 
 private:
+    RowEvents rowEvents (int row)
+    {
+        return { [this, row] (const juce::MouseEvent& e) { pressRow (row, e); },
+                 [this] (const juce::MouseEvent& e) { dragRow (e); },
+                 [this] (const juce::MouseEvent& e) { releaseRow (e); } };
+    }
+
     void changeListenerCallback (juce::ChangeBroadcaster*) override { reload(); }
     void timerCallback() override
     {
@@ -1142,44 +1530,109 @@ private:
         folderBox.updateContent();
         folderBox.repaint();
 
-        // Las diez del boceto, y despues las etiquetas propias que no encajen en ninguna
-        juce::StringArray names, extra;
-        for (auto* n : chipNames) names.add (tr8 (n));
-        for (auto& s : all)
-        {
-            if (s.tag.isEmpty()) continue;
-            bool covered = false;
-            for (auto& n : names) covered = covered || matchesChip (s, n);
-            if (! covered) extra.addIfNotAlreadyThere (s.tag, true);
-        }
-        extra.sort (true);
-        names.addArray (extra);
-        chips.clear();
-        for (auto& name : names)
-        {
-            auto* b = chips.add (new Pill (name));
-            b->radius = 22.0f;
-            b->onClick = [this, b]
-            {
-                chipFilter = chipFilter == b->getButtonText() ? juce::String() : b->getButtonText();
-                refresh();
-            };
-            addAndMakeVisible (b);
-        }
+        rebuildChips();
         refresh();
         resized();
     }
 
-    void layoutChips()
+    // Las diez del boceto, despues las etiquetas de tus sonidos y al final tus busquedas guardadas
+    void rebuildChips()
     {
-        int x = 16;
+        juce::StringArray names, tags;
+        for (auto* n : chipNames) names.add (tr8 (n));
+        for (auto& s : all)
+            if (s.tag.isNotEmpty() && ! names.contains (s.tag, true)) tags.addIfNotAlreadyThere (s.tag, true);
+        tags.sort (true);
+        names.addArray (tags);
+        for (auto& q : searches) names.addIfNotAlreadyThere (q, true);
+
+        // Se reutilizan los botones existentes para no perder un clic en curso
+        juce::OwnedArray<Pill> next;
+        for (auto& name : names)
+        {
+            Pill* b = nullptr;
+            for (int i = 0; i < chips.size() && b == nullptr; ++i)
+                if (chips[i]->getButtonText() == name) b = chips.removeAndReturn (i);
+            if (b == nullptr)
+            {
+                b = new Pill (name);
+                b->radius = 10.0f;
+                b->onClick = [this, b]
+                {
+                    if (juce::ModifierKeys::currentModifiers.isPopupMenu()) { showChipMenu (b->getButtonText()); return; }
+                    chipFilter = chipFilter == b->getButtonText() ? juce::String() : b->getButtonText();
+                    refresh();
+                };
+                addAndMakeVisible (b);
+            }
+            next.add (b);
+        }
+        chips.swapWith (next);
+    }
+
+    void showChipMenu (const juce::String& name)
+    {
+        if (! searches.contains (name, true)) return;
+        juce::PopupMenu m;
+        m.addItem (tr8 ("Quitar b\xc3\xbasqueda guardada"), [safe = juce::Component::SafePointer<Editor> (this), name]
+        {
+            if (safe == nullptr) return;
+            safe->searches.removeString (name, true);
+            if (safe->chipFilter == name) safe->chipFilter.clear();
+            safe->storeSearches();
+        });
+        m.showMenuAsync ({});
+    }
+
+    void rememberSearch (bool select)
+    {
+        const auto q = search.getText().trim();
+        if (q.length() < 2 || q.length() > 30 || (! select && rows.empty())) return;
+        bool exists = searches.contains (q, true);
+        for (auto* n : chipNames) exists = exists || q.equalsIgnoreCase (tr8 (n));
+        for (auto& s : all) exists = exists || s.tag.equalsIgnoreCase (q);
+        if (! exists) searches.add (q);
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this), q, select]
+        {
+            if (safe == nullptr) return;
+            if (select)
+            {
+                for (auto* b : safe->chips) if (b->getButtonText().equalsIgnoreCase (q)) safe->chipFilter = b->getButtonText();
+                safe->search.setText ({}, false);
+            }
+            safe->storeSearches();
+            if (select)
+            {
+                for (auto* b : safe->chips) if (b->getButtonText().equalsIgnoreCase (q)) safe->chipFilter = b->getButtonText();
+                safe->refresh();
+            }
+        });
+    }
+
+    void storeSearches()
+    {
+        juce::Array<juce::var> values;
+        for (auto& q : searches) values.add (q);
+        proc.library.setSetting ("searches", values);
+        rebuildChips();
+        refresh();
+        resized();
+    }
+
+    // Coloca las etiquetas en filas y devuelve el alto de la cabecera
+    int layoutChips()
+    {
+        int x = 16, y = 66;
         for (auto* b : chips)
         {
-            const int w = b->idealWidth();
-            b->setVisible (x + w <= getWidth() - 16);
-            b->setBounds (x, 68, w, 44);
+            const int w = juce::jmax (chipWidth, b->idealWidth (8));
+            if (x + w > getWidth() - 16) { x = 16; y += chipRowStep; }
+            const bool fits = y < 66 + 3 * chipRowStep;
+            b->setVisible (fits);
+            b->setBounds (x, y, w, chipHeight);
             x += w + 8;
         }
+        return headerBase + juce::jmin (2, (y - 66) / chipRowStep) * chipRowStep;
     }
 
     void styleHeader()
@@ -1187,6 +1640,8 @@ private:
         const juce::Colour front (headerColours[colour].front);
         title.ink = front;
         metaButton.ink = front;
+        foldersButton.ink = front;
+        foldersButton.repaint();
         for (auto* b : chips)
         {
             const bool on = chipFilter == b->getButtonText();
@@ -1250,7 +1705,13 @@ private:
         if (folderFilter.isNotEmpty() && ! s.file.isAChildOf (juce::File (folderFilter))) return false;
         const auto q = search.getText().trim();
         if (q.isNotEmpty() && ! (s.name + " " + s.author + " " + s.tag + " " + s.comment).containsIgnoreCase (q)) return false;
-        if (chipFilter.isNotEmpty() && ! matchesChip (s, chipFilter)) return false;
+        if (chipFilter.isNotEmpty())
+        {
+            const bool saved = searches.contains (chipFilter, true);
+            const bool found = saved ? (s.name + " " + s.author + " " + s.tag + " " + s.comment).containsIgnoreCase (chipFilter)
+                                     : matchesChip (s, chipFilter);
+            if (! found) return false;
+        }
         if (onlyLoop && ! s.loop) return false;
         if (onlyShot && s.loop) return false;
         if (onlyFav && ! s.favorite) return false;
@@ -1282,6 +1743,8 @@ private:
             Row first;
             first.s = *items.front();
             first.pack = items.size() > 1;
+            first.count = (int) items.size();
+            for (auto* item : items) first.members.add (item->file.getFullPathName());
             first.open = first.pack && openPacks.contains (key);
             first.packKey = key;
             rows.push_back (first);
@@ -1303,7 +1766,18 @@ private:
         else { selected.clear(); meta.set (nullptr); bigWave.sample = {}; }
 
         styleHeader();
+        syncing = true;
         layoutTable();
+        int index = -1;
+        for (int i = 0; i < (int) rows.size(); ++i)
+            if (rows[(size_t) i].s.file.getFullPathName() == selected) { index = i; break; }
+        juce::SparseSet<int> chosenRows;
+        for (int i = 0; i < (int) rows.size(); ++i)
+            if (marked.contains (rows[(size_t) i].s.file.getFullPathName())) chosenRows.addRange ({ i, i + 1 });
+        if (chosenRows.isEmpty() && index >= 0) chosenRows.addRange ({ index, index + 1 });
+        table.setSelectedRows (chosenRows, juce::dontSendNotification);
+        syncing = false;
+        table.updateContent();
         rebuildSimilar();
         repaint();
     }
@@ -1314,7 +1788,8 @@ private:
         const int available = juce::jmax (0, tableArea.getHeight() - similarStrip);
         table.setBounds (tableArea.withHeight (juce::jmin (wanted, available)));
         table.updateContent();
-        similarButton.setBounds (tableArea.getX() + 16, table.getBottom() + 12, similarButton.idealWidth (18), 44);
+        similarButton.setBounds (tableArea.getRight() - 16 - 184, tableArea.getBottom() - 52, 184, 44);
+        columnBar.rowWidth = table.getVisibleContentWidth();
         similarButton.setVisible (! rows.empty());
         columnBar.repaint();
     }
@@ -1331,9 +1806,11 @@ private:
     {
         if (selected.isEmpty()) return;
         similarTo = selected;
+        similarIndex = -1;
         rebuildSimilar();
         similarView.setViewPosition (0, 0);
         resized();
+        similarPage.grabKeyboardFocus();
     }
 
     void rebuildSimilar()
@@ -1365,15 +1842,18 @@ private:
             card->match = f.first;
             const auto path = card->s.file.getFullPathName();
             card->star.on = card->s.favorite;
+            card->onMenu = [this] (juce::File file) { showFileMenu (file, false); };
             card->star.onClick = [safe, path, on = card->s.favorite]
             {
                 juce::MessageManager::callAsync ([safe, path, on] { if (safe != nullptr) safe->proc.library.setFavorite (path, ! on); });
             };
-            card->onPlay = [this, path]
+            const int index = similarPage.cards.size() - 1;
+            card->selected = index == similarIndex;
+            card->onPlay = [this, index, path]
             {
-                if (proc.transport.isPlaying() && playingPath == path) { proc.stop(); return; }
-                playingPath = path;
-                proc.play (juce::File (path));
+                similarPage.grabKeyboardFocus();
+                if (similarIndex == index && proc.transport.isPlaying() && playingPath == path) { proc.stop(); return; }
+                chooseSimilar (index);
             };
             similarPage.addAndMakeVisible (card);
         }
@@ -1399,6 +1879,7 @@ private:
             safe->overlay.reset();
             safe->settingsCard.reset();
             safe->columnCard.reset();
+            safe->renameCard.reset();
             safe->title.open = false;
             safe->title.repaint();
             safe->repaint();
@@ -1420,6 +1901,7 @@ private:
     {
         overlay.reset();
         columnCard.reset();
+        renameCard.reset();
         settingsCard = std::make_unique<SettingsCard>();
         settingsCard->grouping = grouping;
         settingsCard->colour = colour;
@@ -1459,6 +1941,7 @@ private:
     {
         overlay.reset();
         settingsCard.reset();
+        renameCard.reset();
         columnCard = std::make_unique<ColumnCard>();
         for (int i = 0; i < 6; ++i) columnCard->visible[i] = columnBar.visible[i];
         columnCard->setBounds (juce::jlimit (0, getWidth() - 190, columnBar.getX() + x), columnBar.getY() + 34, 190, 320);
@@ -1484,8 +1967,13 @@ private:
     TitleButton title;
     juce::TextEditor search;
     Pill bpmButton { "BPM: todos" }, keyButton { "Nota: todas" }, loopButton { "Loop" }, shotButton { "One Shot" },
-         favButton { "Favoritos (0)" }, addButton { "+ Agregar carpeta" }, similarButton { "Buscar sonidos similares" };
-    CheckLabel metaButton;
+         favButton { "Favoritos (0)" }, addButton { "+ Agregar" }, similarButton { "Similares" };
+    CheckLabel metaButton { "Metadatos" }, foldersButton { "Carpetas" };
+    juce::Label dragHint;
+    std::unique_ptr<RenameCard> renameCard;
+    juce::StringArray marked;
+    int pressedRow = -1;
+    bool showFolders = true, byMouse = false, pressedWasSelected = false, dragging = false, externalDrag = false;
     PlayButton playButton;
     juce::OwnedArray<Pill> chips;
     FolderList folderModel;
@@ -1501,6 +1989,9 @@ private:
     std::unique_ptr<Overlay> overlay;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> tableArea;
+    juce::StringArray searches;
+    int headerHeight = headerBase, similarIndex = -1;
+    bool syncing = false;
     std::vector<Sample> all;
     std::vector<Row> rows;
     juce::StringArray openPacks;

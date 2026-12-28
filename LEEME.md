@@ -6,14 +6,17 @@
 3. Instala el programa y el VST3. En tu DAW, vuelve a escanear plugins (aparece como instrumento).
 
 ## Uso
-- Arrastra carpetas o audios a la ventana, o usa "+ Agregar carpeta".
+- Arrastra carpetas o audios a la ventana, o usa "+ Agregar".
 - Arrastra la onda o el nombre hacia tu DAW o al Explorador.
 - Doble clic en un dato para editarlo. Clic derecho en la barra de columnas para mostrar u ocultar.
 - "Sample Manager ▾": packs y color de cabecera.
+- Flechas del teclado: recorrer y escuchar. Ctrl y Shift + clic: seleccionar varios.
+- Arrastra sonidos sobre una carpeta para **mover el archivo original**.
+- Clic derecho en un sonido: abrir su ubicacion; con varios, renombrarlos como "Nombre 01, 02...".
 
 ## Limites de la version 1.0
-- Las ediciones, favoritos e imagenes se guardan en la base del programa; **tus audios no se modifican**
-  (no se escriben etiquetas ID3 en los archivos). Si mueves o renombras un archivo, se pierden sus ediciones.
+- Las ediciones, favoritos e imagenes se guardan en la base del programa; no se escriben etiquetas ID3 en los
+  archivos. Si mueves o renombras desde el programa se conservan; si lo haces desde Windows, se pierden.
 - BPM y Nota se leen de las etiquetas o del nombre del archivo; no se detectan escuchando el audio.
 - "Sonidos similares" es una comparacion sencilla (forma, duracion y brillo).
 - Formatos: WAV, MP3, AIFF, FLAC y OGG.

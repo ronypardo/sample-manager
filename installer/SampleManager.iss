@@ -9,6 +9,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 UninstallDisplayIcon={app}\Sample Manager.exe
+SetupIconFile=..\assets\icono.ico
 
 [Types]
 Name: "full"; Description: "Programa y VST3"

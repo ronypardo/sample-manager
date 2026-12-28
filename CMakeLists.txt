@@ -20,6 +20,7 @@ juce_add_plugin(SampleManager
   PLUGIN_MANUFACTURER_CODE Smgr
   PLUGIN_CODE Smg1
   FORMATS VST3 Standalone
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icono.png"
   IS_SYNTH TRUE
   NEEDS_MIDI_INPUT TRUE
   VST3_CATEGORIES Instrument Sampler)

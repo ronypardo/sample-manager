@@ -370,6 +370,69 @@ void Library::setFavorite (const juce::String& path, bool value)
     sendChangeMessage();
 }
 
+juce::StringArray Library::moveFiles (const std::vector<FileMove>& moves, bool renaming, int& failed)
+{
+    stopThread (10000);
+    failed = 0;
+    auto idFor = [] (const juce::File& f) { return juce::Identifier ("f" + juce::String::toHexString (f.getFullPathName().hashCode64())); };
+
+    // Primero a un nombre temporal, para poder renumerar "01, 02" sin choques entre ellos
+    std::vector<std::pair<juce::File, FileMove>> waiting;
+    for (size_t i = 0; i < moves.size(); ++i)
+    {
+        const auto& m = moves[i];
+        const auto temp = m.from.getSiblingFile ("~sm" + juce::String ((int) i) + "-" + m.from.getFileName()).getNonexistentSibling();
+        if (m.from.existsAsFile() && m.from.moveFileTo (temp)) waiting.push_back ({ temp, m });
+        else ++failed;
+    }
+
+    std::vector<FileMove> done;
+    for (auto& w : waiting)
+    {
+        auto target = w.second.to;
+        if (target.exists()) target = target.getNonexistentSibling();
+        if (w.first.moveFileTo (target)) done.push_back ({ w.second.from, target });
+        else { w.first.moveFileTo (w.second.from); ++failed; }
+    }
+
+    juce::StringArray result;
+    {
+        const juce::ScopedLock sl (lock);
+        std::vector<juce::var> kept;
+        for (auto& d : done)
+        {
+            kept.push_back (edits.getProperty (idFor (d.from), {}));
+            edits.getDynamicObject()->removeProperty (idFor (d.from));
+        }
+        std::vector<bool> updated (samples.size(), false);
+        for (size_t i = 0; i < done.size(); ++i)
+        {
+            const auto& d = done[i];
+            auto e = kept[i];
+            if (! e.isObject()) e = makeObject();
+            if (renaming) e.getDynamicObject()->setProperty ("name", d.to.getFileNameWithoutExtension());
+            edits.getDynamicObject()->setProperty (idFor (d.to), e);
+
+            for (size_t k = 0; k < samples.size(); ++k)
+                if (! updated[k] && samples[k].file == d.from)
+                {
+                    updated[k] = true;
+                    samples[k].file = d.to;
+                    applyEdits (samples[k]);
+                }
+            const int loose = looseFiles.indexOf (d.from.getFullPathName());
+            if (loose >= 0) looseFiles.set (loose, d.to.getFullPathName());
+            result.add (d.to.getFullPathName());
+        }
+        std::sort (samples.begin(), samples.end(), [] (const Sample& a, const Sample& b)
+                   { return a.file.getFileName().compareNatural (b.file.getFileName()) < 0; });
+    }
+    save();
+    startThread();
+    sendChangeMessage();
+    return result;
+}
+
 std::vector<Sample> Library::snapshot() const
 {
     const juce::ScopedLock sl (lock);
