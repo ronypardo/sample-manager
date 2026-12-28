@@ -12,7 +12,12 @@
 - "Sample Manager ▾": packs y color de cabecera.
 - Flechas del teclado: recorrer y escuchar. Ctrl y Shift + clic: seleccionar varios.
 - Arrastra sonidos sobre una carpeta para **mover el archivo original**.
-- Clic derecho en un sonido: abrir su ubicacion; con varios, renombrarlos como "Nombre 01, 02...".
+- Clic derecho en uno o varios sonidos: abrir ubicacion, renombrar, elegir color.
+- Ctrl+Z deshace (datos, colores, etiquetas quitadas, mover y renombrar); Ctrl+Y rehace.
+- TAB / Shift+TAB: la misma edicion en el sonido siguiente / anterior.
+- Con varios seleccionados, un clic en un dato lo cambia en todos.
+- Clic derecho en una etiqueta de arriba: aparece la X para quitarla.
+- Renombrado: patrones guardados, usados antes, numeracion y datos como {nombre} o {nota}.
 
 ## Limites de la version 1.0
 - Las ediciones, favoritos e imagenes se guardan en la base del programa; no se escriben etiquetas ID3 en los

@@ -6,7 +6,7 @@ inline juce::String tr8 (const char* s) { return juce::String::fromUTF8 (s); }
 struct Sample
 {
     juce::File file;
-    juce::String name, author, bpm, key, comment, tag, image, format;
+    juce::String name, author, bpm, key, type, comment, tag, image, color, format;
     bool loop = false, favorite = false;
     double seconds = 0, rate = 0;
     int channels = 0;
@@ -25,8 +25,13 @@ public:
 
     void addPaths (const juce::StringArray& paths);
     void removeFolder (const juce::String& path);
-    void setField (const juce::String& path, const juce::String& field, const juce::String& value);
-    void setFavorite (const juce::String& path, bool value);
+    // Un cambio de un dato de un sonido. Todos los cambios de una llamada se deshacen juntos.
+    struct Change { juce::String path, field; juce::var value; };
+    void edit (const std::vector<Change>& changes, const juce::NamedValueSet& newSettings = {});
+
+    bool canUndo() const { return ! undoStack.empty(); }
+    bool undo (int& failed) { return step (undoStack, redoStack, failed); }
+    bool redo (int& failed) { return step (redoStack, undoStack, failed); }
 
     // Mueve o renombra los archivos ORIGINALES, conservando favoritos y datos editados.
     // Devuelve las rutas nuevas; nunca sobrescribe un archivo existente.
@@ -49,6 +54,20 @@ private:
     void save() const;
     Sample analyse (const juce::File&);
     void applyEdits (Sample&) const;
+
+    // Estado anterior a una accion, para Ctrl+Z
+    struct State
+    {
+        juce::var edits, searches, hiddenTags;
+        juce::StringArray folders, looseFiles;
+        std::vector<FileMove> moves;   // los movimientos que se hicieron al salir de este estado
+    };
+    State capture() const;
+    void remember (State);
+    bool step (std::vector<State>& from, std::vector<State>& to, int& failed);
+    std::vector<FileMove> moveOnDisk (const std::vector<FileMove>&, int& failed);
+    void relocate (const std::vector<FileMove>&);
+    std::vector<State> undoStack, redoStack;
 
     mutable juce::CriticalSection lock;
     std::vector<Sample> samples;
