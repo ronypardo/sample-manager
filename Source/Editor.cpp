@@ -2514,16 +2514,16 @@ private:
             styleHeader();
             repaint();
         };
-        settingsCard->onRename = [this]
+        settingsCard->onRename = [safe = juce::Component::SafePointer<Editor> (this)]
         {
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this)]
+            juce::MessageManager::callAsync ([safe]
             {
                 if (safe != nullptr) safe->showRename (safe->table.getNumSelectedRows() > 0 ? safe->selectedPaths() : juce::StringArray());
             });
         };
-        settingsCard->onRestore = [this]
+        settingsCard->onRestore = [safe = juce::Component::SafePointer<Editor> (this)]
         {
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this)]
+            juce::MessageManager::callAsync ([safe]
             {
                 if (safe == nullptr) return;
                 juce::NamedValueSet settings;
