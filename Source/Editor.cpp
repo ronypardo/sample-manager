@@ -1,5 +1,8 @@
 // Interfaz de Sample Manager. Las medidas y colores siguen el boceto aprobado (1280 px de ancho).
 #include "Plugin.h"
+#if JucePlugin_Build_Standalone
+ #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+#endif
 #include <algorithm>
 #include <map>
 
@@ -274,14 +277,47 @@ struct RowEvents
     std::function<void (const juce::MouseEvent&)> press, drag, release;
 };
 
-// TAB (o Shift+TAB) pasa la misma edicion al sonido siguiente (o anterior)
+// TAB (o Shift+TAB) pasa la misma edicion al sonido siguiente (o anterior), al soltarlo.
+// Con TAB pulsado, las flechas pasan al otro dato del mismo sonido.
+struct TabHold : juce::Timer
+{
+    bool pending = false, used = false;
+    std::function<void()> action;
+    void timerCallback() override
+    {
+        if (juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::tabKey)) return;
+        stopTimer();
+        pending = false;
+        const auto run = action;
+        action = nullptr;
+        if (! used && run) run();
+    }
+};
+
 struct TabListener : juce::KeyListener
 {
+    juce::SharedResourcePointer<TabHold> hold;
     std::function<void (bool)> go;
+    std::function<void (int)> side;
     bool keyPressed (const juce::KeyPress& key, juce::Component*) override
     {
-        if (key.getKeyCode() != juce::KeyPress::tabKey) return false;
-        juce::MessageManager::callAsync ([action = go, back = key.getModifiers().isShiftDown()] { if (action) action (back); });
+        const int code = key.getKeyCode();
+        if (code == juce::KeyPress::tabKey)
+        {
+            if (! hold->pending)
+            {
+                hold->pending = true;
+                hold->used = false;
+                hold->action = [action = go, back = key.getModifiers().isShiftDown()] { if (action) action (back); };
+                hold->startTimer (20);
+            }
+            return true;
+        }
+        const bool arrow = code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey;
+        if (! arrow || ! side || ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::tabKey)) return false;
+        hold->pending = hold->used = true;
+        hold->startTimer (20);
+        juce::MessageManager::callAsync ([action = side, step = code == juce::KeyPress::leftKey ? -1 : 1] { action (step); });
         return true;
     }
 };
@@ -290,6 +326,7 @@ struct EditCell : juce::Label
 {
     TabListener tabKeys;
     std::function<void (bool)> onTab;
+    std::function<void (int)> onSide;
     std::function<void()> onMenuShown;
     RowEvents events;
     juce::String raw;
@@ -312,6 +349,13 @@ struct EditCell : juce::Label
             const auto next = cell->onTab;
             if (next) next (back);
             if (safe != nullptr) cell->hideEditor (false);
+        };
+        tabKeys.side = [safe = juce::Component::SafePointer<juce::Component> (this)] (int step)
+        {
+            auto* cell = dynamic_cast<EditCell*> (safe.getComponent());
+            if (cell == nullptr || ! cell->isBeingEdited()) return;
+            const auto next = cell->onSide;
+            if (next) next (step);
         };
         onTextChange = [this]
         {
@@ -506,13 +550,27 @@ struct StarCell : juce::Component
 };
 
 // Reparto de columnas: fijas + flexibles (Nombre 1.4, Autor 0.8, Comentario 1.2)
+constexpr int soundColumn = numFields, numColumns = numFields + 1;
+
+// El orden y el ancho que haya elegido el usuario (ancho 0 = automatico)
+struct ColumnLayout
+{
+    int order[numColumns] = { soundColumn, 0, 1, 2, 3, 4, 5, 6 };
+    int width[numColumns] = {};
+    static int least (int id) { return id == soundColumn ? 90 : id == 0 ? 60 : 34; }
+    void reset() { *this = ColumnLayout(); }
+};
+
 struct Columns
 {
     juce::Range<int> star, sound, field[numFields];
+    int ids[numColumns] = {}, count = 0;   // las visibles, de izquierda a derecha
 
-    Columns (int width, const bool* visible)
+    juce::Range<int> at (int id) const { return id == soundColumn ? sound : field[id]; }
+
+    Columns (int width, const bool* visible, const ColumnLayout& layout)
     {
-        // Los anchos se calculan como si estuvieran todas; el hueco de las ocultas se lo queda Nombre
+        // Los anchos automaticos: como si estuvieran todas; el hueco de las ocultas se lo queda Nombre
         const int fixed[numFields] = { 0, 0, 44, 40, 70, 0, 68 };
         const float flex[numFields] = { 1.4f, 0.8f, 0.0f, 0.0f, 0.0f, 1.2f, 0.0f };
         const float total = 3.4f, needed = 230.0f;
@@ -525,18 +583,41 @@ struct Columns
             soundWidth -= cut;
             room += (float) cut;
         }
-        star = { 16, 60 };
-        sound = { 70, 70 + soundWidth };
-        const int firstX = sound.getEnd() + 10;
-        int right = width - 16;
-        for (int i = numFields - 1; i >= 1; --i)
+        int w[numColumns] = {};
+        w[soundColumn] = soundWidth;
+        int others = soundWidth + 10;
+        for (int i = 1; i < numFields; ++i)
         {
-            if (! visible[i]) continue;
-            const int w = flex[i] > 0 ? juce::jmax (30, (int) (room * flex[i] / total)) : fixed[i];
-            field[i] = { right - w, right };
-            right -= w + 10;
+            w[i] = flex[i] > 0 ? juce::jmax (30, (int) (room * flex[i] / total)) : fixed[i];
+            if (visible[i]) others += w[i] + 10;
         }
-        field[0] = { firstX, juce::jmax (firstX + 30, right) };
+        w[0] = juce::jmax (30, width - 16 - 70 - others);
+
+        bool custom = false;
+        for (int id : layout.order)
+            if (id == soundColumn || id == 0 || visible[id])
+            {
+                ids[count++] = id;
+                if (layout.width[id] > 0) { w[id] = layout.width[id]; custom = true; }
+            }
+        star = { 16, 60 };
+        const int space = width - 16 - 70 - 10 * (count - 1);
+        int sum = 0;
+        for (int i = 0; i < count; ++i) sum += w[ids[i]];
+        int x = 70;
+        for (int i = 0; i < count; ++i)
+        {
+            const int id = ids[i];
+            int wide = w[id];
+            if (custom)
+            {
+                wide = juce::jmax (ColumnLayout::least (id), (int) ((juce::int64) wide * space / juce::jmax (1, sum)));
+                if (i == count - 1) wide = juce::jmax (ColumnLayout::least (id), width - 16 - x);
+            }
+            const juce::Range<int> range (x, x + wide);
+            if (id == soundColumn) sound = range; else field[id] = range;
+            x += wide + 10;
+        }
     }
 };
 
@@ -548,6 +629,7 @@ struct RowView : juce::Component
     bool visible[numFields] = {};
     bool selected = false;
     RowEvents events;
+    const ColumnLayout* layout = nullptr;
 
     RowView()
     {
@@ -563,7 +645,8 @@ struct RowView : juce::Component
     }
     void resized() override
     {
-        const Columns c (getWidth(), visible);
+        if (layout == nullptr) return;
+        const Columns c (getWidth(), visible, *layout);
         star.setBounds (c.star.getStart(), 10, c.star.getLength(), 44);
         sound.setBounds (c.sound.getStart(), 6, c.sound.getLength(), 52);
         for (int i = 0; i < numFields; ++i)
@@ -580,9 +663,9 @@ struct RowView : juce::Component
         if (selected) { g.setColour (selectedRow); g.fillRect (0, 0, getWidth(), getHeight() - 1); }
         g.setColour (rowLine);
         g.fillRect (0, getHeight() - 1, getWidth(), 1);
-        if (visible[tagField])
+        if (visible[tagField] && layout != nullptr)
         {
-            const Columns c (getWidth(), visible);
+            const Columns c (getWidth(), visible, *layout);
             g.setColour (colourFor (sound.row.s));
             g.drawRoundedRectangle ((float) c.field[tagField].getStart() + 0.5f, 19.5f, (float) c.field[tagField].getLength() - 1, 25.0f, 10.0f, 1.0f);
         }
@@ -592,18 +675,34 @@ struct RowView : juce::Component
     void mouseUp (const juce::MouseEvent& e) override { if (events.release) events.release (e); }
 };
 
-// Barra de columnas: clic derecho para mostrar u ocultar
+// Barra de columnas: clic derecho para mostrar u ocultar; arrastrar un titulo lo cambia de sitio,
+// arrastrar el borde entre dos cambia el ancho, doble clic vuelve a lo de siempre
 struct ColumnBar : juce::Component
 {
     bool visible[numFields] = { true, true, true, true, true, true, true };
     int rowWidth = 0;   // ancho real de las filas, para que coincidan
+    ColumnLayout layout;
     std::function<void (int)> onMenu;
+    std::function<void (bool)> onChange;   // true = ya se puede guardar
+    int resizeA = -1, resizeB = -1, startA = 0, startB = 0, moving = -1;
+    bool changed = false;
+
+    Columns columns() const { return Columns (rowWidth > 0 ? rowWidth : getWidth(), visible, layout); }
+
+    int borderAt (int x) const
+    {
+        const auto c = columns();
+        for (int i = 0; i + 1 < c.count; ++i)
+            if (x >= c.at (c.ids[i]).getEnd() - 3 && x <= c.at (c.ids[i + 1]).getStart() + 2) return i;
+        return -1;
+    }
+
     void paint (juce::Graphics& g) override
     {
         g.fillAll (panel);
         g.setColour (line);
         g.fillRect (0, getHeight() - 1, getWidth(), 1);
-        const Columns c (rowWidth > 0 ? rowWidth : getWidth(), visible);
+        const auto c = columns();
         g.setColour (muted);
         g.setFont (font (13.0f));
         auto draw = [&] (const juce::String& t, juce::Range<int> r)
@@ -611,11 +710,87 @@ struct ColumnBar : juce::Component
             g.drawText (t, r.getStart(), 0, r.getLength() + 8, getHeight() - 1, juce::Justification::centredLeft, false);
         };
         draw (tr8 ("\xe2\x98\x85"), c.star.movedToStartAt (c.star.getStart() + 1));
-        draw ("Sonido", c.sound);
-        for (int i = 0; i < numFields; ++i)
-            if (visible[i]) draw (fieldTitles[i], c.field[i]);
+        for (int i = 0; i < c.count; ++i)
+        {
+            const int id = c.ids[i];
+            g.setColour (id == moving ? accent : muted);
+            draw (id == soundColumn ? "Sonido" : fieldTitles[id], c.at (id));
+            if (i + 1 < c.count)
+            {
+                g.setColour (line);
+                g.fillRect (c.at (id).getEnd() + 3, 14, 1, getHeight() - 28);
+            }
+        }
     }
-    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && onMenu) onMenu (e.x); }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (borderAt (e.x) >= 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) { if (onMenu) onMenu (e.x); return; }
+        const auto c = columns();
+        resizeA = resizeB = moving = -1;
+        changed = false;
+        const int border = borderAt (e.x);
+        if (border >= 0)
+        {
+            resizeA = c.ids[border];
+            resizeB = c.ids[border + 1];
+            startA = c.at (resizeA).getLength();
+            startB = c.at (resizeB).getLength();
+            return;
+        }
+        for (int i = 0; i < c.count; ++i)
+            if (c.at (c.ids[i]).contains (e.x)) moving = c.ids[i];
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.getDistanceFromDragStartX() == 0) return;
+        const auto c = columns();
+        if (resizeA >= 0)
+        {
+            const int step = juce::jlimit (juce::jmin (0, ColumnLayout::least (resizeA) - startA),
+                                           juce::jmax (0, startB - ColumnLayout::least (resizeB)), e.getDistanceFromDragStartX());
+            // Se fijan los anchos de todas: solo cambian las dos de al lado del borde
+            for (int i = 0; i < c.count; ++i) layout.width[c.ids[i]] = c.at (c.ids[i]).getLength();
+            layout.width[resizeA] = startA + step;
+            layout.width[resizeB] = startB - step;
+        }
+        else if (moving >= 0 && std::abs (e.getDistanceFromDragStartX()) > 6)
+        {
+            int target = -1;
+            for (int i = 0; i < c.count; ++i)
+            {
+                const int id = c.ids[i];
+                const auto r = c.at (id);
+                if (id == moving || ! r.contains (e.x)) continue;
+                const bool rightwards = c.at (moving).getStart() < r.getStart();
+                if (rightwards == (e.x > r.getStart() + r.getLength() / 2)) target = id;
+            }
+            if (target < 0) return;
+            juce::Array<int> order (layout.order, numColumns);
+            const int to = order.indexOf (target);
+            order.move (order.indexOf (moving), to);
+            for (int i = 0; i < numColumns; ++i) layout.order[i] = order[i];
+        }
+        else return;
+        changed = true;
+        if (onChange) onChange (false);
+    }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        moving = resizeA = -1;
+        if (changed && onChange) onChange (true);
+        changed = false;
+        repaint();
+    }
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) return;
+        layout.reset();
+        if (onChange) onChange (true);
+    }
 };
 
 // Capa para los menus propios: clic fuera = cerrar
@@ -637,11 +812,18 @@ struct SettingsCard : juce::Component
 {
     bool grouping = true, standalone = false, canRestore = false;
     int colour = 0;
-    std::function<void()> onGrouping, onRename, onShortcuts, onWrite, onRestore, onAudio;
+    std::function<void()> onGrouping, onColours, onRename, onShortcuts, onRestore, onAudio, onPreset;
     std::function<void (int)> onColour;
     static constexpr int rowsY = 176, rowStep = 42;
 
-    int wantedHeight() const { return rowsY + (standalone ? 5 : 4) * rowStep + 8; }
+    juce::StringArray entries() const
+    {
+        juce::StringArray rows { "Colores", "Renombrado", "Atajos", "Restaurar" };
+        if (standalone) rows.add ("Audio");
+        rows.add ("Preset");
+        return rows;
+    }
+    int wantedHeight() const { return rowsY + entries().size() * rowStep + 8; }
     juce::Rectangle<int> swatch (int i) const { return { 16 + i * 47, 116, 44, 44 }; }
 
     void paint (juce::Graphics& g) override
@@ -677,11 +859,16 @@ struct SettingsCard : juce::Component
         g.setColour (line);
         g.fillRect (16, 172, getWidth() - 32, 1);
         g.setFont (font (13.0f));
-        const char* rows[] = { "Renombrado", "Atajos", "Escribir datos en los archivos", "Restaurar etiquetas quitadas", "Ajustes de audio..." };
-        for (int i = 0; i < (standalone ? 5 : 4); ++i)
+        const auto rows = entries();
+        for (int i = 0; i < rows.size(); ++i)
         {
-            g.setColour (i == 3 && ! canRestore ? muted.withAlpha (0.5f) : fg);
+            g.setColour (rows[i] == "Restaurar" && ! canRestore ? muted.withAlpha (0.5f) : fg);
             g.drawText (rows[i], 16, rowsY + 2 + i * rowStep, getWidth() - 32, 40, juce::Justification::centredLeft);
+            if (rows[i] == "Preset")
+            {
+                g.setColour (muted);
+                g.drawText (tr8 ("\xe2\x80\xba"), 16, rowsY + 2 + i * rowStep, getWidth() - 32, 40, juce::Justification::centredRight);
+            }
         }
     }
     void mouseUp (const juce::MouseEvent& e) override
@@ -690,12 +877,218 @@ struct SettingsCard : juce::Component
         for (int i = 0; i < 5; ++i)
             if (swatch (i).contains (e.getPosition())) { if (onColour) onColour (i); return; }
         if (e.y < rowsY) return;
-        const int row = (e.y - rowsY) / rowStep;
-        if (row == 0 && onRename) onRename();
-        else if (row == 1 && onShortcuts) onShortcuts();
-        else if (row == 2 && onWrite) onWrite();
-        else if (row == 3 && canRestore && onRestore) onRestore();
-        else if (row == 4 && standalone && onAudio) onAudio();
+        const auto row = entries()[(e.y - rowsY) / rowStep];
+        if (row == "Colores" && onColours) onColours();
+        else if (row == "Renombrado" && onRename) onRename();
+        else if (row == "Atajos" && onShortcuts) onShortcuts();
+        else if (row == "Restaurar" && canRestore && onRestore) onRestore();
+        else if (row == "Audio" && onAudio) onAudio();
+        else if (row == "Preset" && onPreset) onPreset();
+    }
+};
+
+// ---------- colores por etiqueta y por nombre ----------
+struct ColourRule { bool byName = false; juce::String text, colour; };
+
+struct ColourCard : juce::Component
+{
+    std::vector<ColourRule> rules;
+    juce::StringArray knownTags;
+    std::function<void()> onStore, onClose;
+    int keys[9] = {};          // que numero (1-9) pone cada color; 0 = ninguno
+    int waiting = -1;
+    juce::TextEditor input;
+    Pill byTag { "Etiqueta" }, byName { "Nombre" }, pick { tr8 ("Elegir\xe2\x80\xa6") }, accept { "Guardar" }, done { "Cerrar" };
+    bool name = false;
+    int chosen = 0, first = 0;
+    static constexpr int listY = 264, rowHigh = 30, shown = 7;
+
+    ColourCard()
+    {
+        setWantsKeyboardFocus (true);
+        input.setFont (font (14.0f));
+        input.setJustification (juce::Justification::centredLeft);
+        input.setIndents (12, 0);
+        addAndMakeVisible (input);
+        for (auto* b : { &byTag, &byName, &pick, &accept, &done }) addAndMakeVisible (b);
+        for (auto* b : { &accept, &done }) { b->look (accent, juce::Colours::transparentBlack, juce::Colour (0xff0c1f1a)); b->bold = true; }
+        byTag.onClick = [this] { name = false; update(); };
+        byName.onClick = [this] { name = true; update(); };
+        done.onClick = [this] { if (onClose) onClose(); };
+        accept.onClick = [this] { store(); };
+        input.onReturnKey = [this] { store(); };
+        input.onEscapeKey = [this] { if (onClose) onClose(); };
+        pick.onClick = [this, safe = juce::Component::SafePointer<juce::Component> (this)]
+        {
+            juce::PopupMenu m;
+            m.setLookAndFeel (&getLookAndFeel());
+            for (int i = 0; i < knownTags.size(); ++i) m.addItem (i + 1, knownTags[i]);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pick).withStandardItemHeight (24),
+                             [safe] (int result)
+                             {
+                                 auto* card = dynamic_cast<ColourCard*> (safe.getComponent());
+                                 if (card != nullptr && result > 0) card->input.setText (card->knownTags[result - 1]);
+                             });
+        };
+    }
+    void update()
+    {
+        byTag.look (! name ? juce::Colour (0xff173a33) : panel, ! name ? accent : edge, fg);
+        byName.look (name ? juce::Colour (0xff173a33) : panel, name ? accent : edge, fg);
+        pick.setVisible (! name);
+        input.setBounds (16, 170, getWidth() - 32 - (name ? 0 : 98), 34);
+        input.setTextToShowWhenEmpty (name ? tr8 ("Texto del nombre, ej: Conga") : juce::String ("Etiqueta, ej: Bajo"), muted);
+        input.repaint();
+        repaint();
+    }
+    void store()
+    {
+        const auto text = input.getText().trim().removeCharacters ("\t");
+        if (text.isEmpty()) return;
+        const ColourRule rule { name, text, juce::String::toHexString ((juce::int64) palette[chosen]) };
+        bool found = false;
+        for (auto& r : rules)
+            if (r.byName == name && r.text.equalsIgnoreCase (text)) { r = rule; found = true; }
+        if (! found) rules.insert (rules.begin(), rule);
+        input.clear();
+        first = 0;
+        repaint();
+        if (onStore) onStore();
+    }
+    juce::Rectangle<int> swatch (int i) const { return { 16 + i * 38, 216, 30, 30 }; }
+    juce::Rectangle<int> keyBox (int i) const { return { 16 + i * 38, 68, 30, 52 }; }
+    void resized() override
+    {
+        byTag.setBounds (16, 136, 100, 26);
+        byName.setBounds (122, 136, 100, 26);
+        pick.setBounds (getWidth() - 16 - 90, 170, 90, 34);
+        accept.setBounds (getWidth() - 16 - 90, 216, 90, 30);
+        done.setBounds (getWidth() - 16 - 100, getHeight() - 48, 100, 34);
+        update();
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (hover);
+        g.fillRoundedRectangle (r, 16.0f);
+        g.setColour (edge);
+        g.drawRoundedRectangle (r, 16.0f, 1.0f);
+        g.setColour (fg);
+        g.setFont (font (15.0f, true));
+        g.drawText ("Colores", 16, 14, 200, 24, juce::Justification::centredLeft);
+        g.setColour (muted);
+        g.setFont (font (12.0f));
+        g.drawText (waiting >= 0 ? tr8 ("Pulsa un n\xc3\xbamero del 1 al 9 (Supr lo quita)")
+                                 : tr8 ("Teclas: clic en un color para darle un n\xc3\xbamero. El 0 quita el color."),
+                    16, 44, getWidth() - 32, 20, juce::Justification::centredLeft);
+        for (int i = 0; i < 9; ++i)
+        {
+            const auto area = keyBox (i);
+            g.setColour (juce::Colour (palette[i]));
+            g.fillEllipse (area.withHeight (30).toFloat().reduced (2.0f));
+            const auto box = area.withTrimmedTop (32).toFloat();
+            g.setColour (panel);
+            g.fillRoundedRectangle (box, 5.0f);
+            g.setColour (i == waiting ? accent : edge);
+            g.drawRoundedRectangle (box, 5.0f, 1.0f);
+            g.setColour (keys[i] > 0 ? fg : muted);
+            g.drawText (i == waiting ? juce::String ("?") : keys[i] > 0 ? juce::String (keys[i]) : tr8 ("\xe2\x80\x93"),
+                        box.toNearestInt(), juce::Justification::centred);
+        }
+        g.setColour (line);
+        g.fillRect (16, 128, getWidth() - 32, 1);
+        for (int i = 0; i < 9; ++i)
+        {
+            g.setColour (juce::Colour (palette[i]));
+            g.fillEllipse (swatch (i).toFloat().reduced (2.0f));
+            if (i == chosen)
+            {
+                g.setColour (juce::Colours::white);
+                g.drawEllipse (swatch (i).toFloat().reduced (1.0f), 2.0f);
+            }
+        }
+        g.setColour (line);
+        g.fillRect (16, listY - 8, getWidth() - 32, 1);
+        g.setFont (font (13.0f));
+        if (rules.empty())
+        {
+            g.setColour (muted);
+            g.drawText (tr8 ("Todav\xc3\xad""a no hay colores asignados"), 16, listY, getWidth() - 32, rowHigh, juce::Justification::centredLeft);
+        }
+        for (int i = first; i < juce::jmin ((int) rules.size(), first + shown); ++i)
+        {
+            const int y = listY + (i - first) * rowHigh;
+            const auto& rule = rules[(size_t) i];
+            g.setColour (juce::Colour ((juce::uint32) rule.colour.getHexValue64()));
+            g.fillEllipse (18.0f, (float) y + 7.0f, 16.0f, 16.0f);
+            g.setColour (muted);
+            g.drawText (rule.byName ? "Nombre" : "Etiqueta", 44, y, 70, rowHigh, juce::Justification::centredLeft);
+            g.setColour (fg);
+            g.drawText (rule.text, 118, y, getWidth() - 170, rowHigh, juce::Justification::centredLeft);
+            g.setColour (muted);
+            g.drawText (tr8 ("\xe2\x9c\x95"), getWidth() - 44, y, 28, rowHigh, juce::Justification::centred);
+        }
+        if ((int) rules.size() > shown)
+        {
+            g.setColour (muted);
+            g.drawText (tr8 ("Rueda del rat\xc3\xb3n para ver m\xc3\xa1s"), 16, getHeight() - 42, 220, 22, juce::Justification::centredLeft);
+        }
+    }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        first = juce::jlimit (0, juce::jmax (0, (int) rules.size() - shown), first + (wheel.deltaY < 0 ? 1 : -1));
+        repaint();
+    }
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (waiting < 0)
+        {
+            if (key == juce::KeyPress::escapeKey && onClose) onClose();
+            return true;
+        }
+        const int code = key.getKeyCode();
+        int number = code >= '1' && code <= '9' ? code - '0' : 0;
+        for (int n = 1; n <= 9; ++n)
+            if (code == juce::KeyPress::numberPad0 + n) number = n;
+        const bool remove = code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey;
+        if (number > 0 || remove)
+        {
+            if (number > 0)
+                for (auto& k : keys)
+                    if (k == number) k = 0;    // un numero, un color
+            keys[waiting] = number;
+            if (onStore) onStore();
+        }
+        if (number > 0 || remove || code == juce::KeyPress::escapeKey) waiting = -1;
+        repaint();
+        return true;
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        waiting = -1;
+        for (int i = 0; i < 9; ++i)
+            if (keyBox (i).contains (e.getPosition())) { waiting = i; grabKeyboardFocus(); repaint(); return; }
+        repaint();
+        for (int i = 0; i < 9; ++i)
+            if (swatch (i).contains (e.getPosition())) { chosen = i; repaint(); return; }
+        if (e.y < listY || e.y >= listY + shown * rowHigh) return;
+        const int i = first + (e.y - listY) / rowHigh;
+        if (i >= (int) rules.size()) return;
+        if (e.x >= getWidth() - 44)
+        {
+            rules.erase (rules.begin() + i);
+            first = juce::jlimit (0, juce::jmax (0, (int) rules.size() - shown), first);
+            repaint();
+            if (onStore) onStore();
+            return;
+        }
+        // clic en una regla: se carga arriba para cambiarla
+        const auto rule = rules[(size_t) i];
+        name = rule.byName;
+        for (int c = 0; c < 9; ++c)
+            if (rule.colour == juce::String::toHexString ((juce::int64) palette[c])) chosen = c;
+        update();
+        input.setText (rule.text);
     }
 };
 
@@ -715,7 +1108,8 @@ const Action actions[] = {
     { "search", "Buscar", 'F', juce::ModifierKeys::commandModifier },
     { "clear", "Quitar todos los filtros", 0, 0 },
     { "add", "Agregar carpeta", 0, 0 },
-    { "write", "Escribir datos en los archivos", 0, 0 },
+    { "chips", "Ver u ocultar b\xc3\xbasquedas anteriores y Similares", 'B', 0 },
+    { "player", "Mostrar u ocultar el reproductor", 'P', 0 },
     { "settings", "Abrir Ajustes", 0, 0 },
     { "undo", "Deshacer", 'Z', juce::ModifierKeys::commandModifier },
     { "redo", "Rehacer", 'Y', juce::ModifierKeys::commandModifier } };
@@ -789,7 +1183,7 @@ struct ShortcutCard : juce::Component
         {
             const auto area = row (i);
             g.setColour (fg);
-            g.drawText (tr8 (actions[i].title), area.withTrimmedRight (130), juce::Justification::centredLeft);
+            g.drawText (tr8 (actions[i].title), area.withTrimmedRight (124), juce::Justification::centredLeft);
             const auto box = area.withLeft (area.getRight() - 120).reduced (0, 2).toFloat();
             g.setColour (panel);
             g.fillRoundedRectangle (box, 6.0f);
@@ -1751,17 +2145,9 @@ public:
     explicit Editor (SampleManagerProcessor& p) : juce::AudioProcessorEditor (p), proc (p)
     {
         setLookAndFeel (&theme);
-        grouping = (bool) proc.library.getSetting ("grouping", true);
-        showMeta = (bool) proc.library.getSetting ("meta", false);
-        colour = juce::jlimit (0, 4, (int) proc.library.getSetting ("colour", 0));
-        // Las columnas guardadas por la version anterior no tenian "Tipo"
-        const int old = (int) proc.library.getSetting ("visible", 63);
-        const int mask = (int) proc.library.getSetting ("columns", (old & 15) | 16 | ((old & 48) << 1));
-        for (int i = 0; i < numFields; ++i) columnBar.visible[i] = meta.visible[i] = (mask & (1 << i)) != 0;
 
         addAndMakeVisible (title);
         title.onClick = [this] { if (title.rightClick) showSettings(); };
-        loadShortcuts();
 
         search.setFont (font (13.3f));
         search.setJustification (juce::Justification::centredLeft);
@@ -1782,7 +2168,6 @@ public:
         favButton.onClick = [this] { onlyFav = ! onlyFav; refresh(); resized(); };
         favButton.withStar = true;
 
-        metaButton.setToggleState (showMeta, juce::dontSendNotification);
         metaButton.onClick = [this]
         {
             showMeta = metaButton.getToggleState();
@@ -1833,6 +2218,20 @@ public:
 
         addAndMakeVisible (columnBar);
         columnBar.onMenu = [this] (int x) { showColumnMenu (x); };
+        columnBar.onChange = [this] (bool done)
+        {
+            columnBar.repaint();
+            table.updateContent();
+            if (! done) return;
+            juce::StringArray order, widths;
+            for (int i = 0; i < numColumns; ++i)
+            {
+                order.add (juce::String (columnBar.layout.order[i]));
+                widths.add (juce::String (columnBar.layout.width[i]));
+            }
+            proc.library.setSetting ("columnOrder", toVar (order));
+            proc.library.setSetting ("columnWidths", toVar (widths));
+        };
         table.setModel (this);
         table.setRowHeight (rowHeight);
         addAndMakeVisible (table);
@@ -1845,6 +2244,11 @@ public:
                 const auto& from = meta.cells[i].targets;
                 tabFrom (from.isEmpty() ? juce::StringArray (selected) : from, i, true, false, back);
             };
+            meta.cells[i].onSide = [this, i] (int step)
+            {
+                if (! meta.cells[i].targets.isEmpty()) sideStep (meta.cells[i], meta.cells[i].targets[0], i, true, step);
+                else sideStep (meta.cells[i], selected, i, true, step);
+            };
             meta.cells[i].onMenuShown = [this, i] { hookMenu (targetsFor (selected), i, true); };
         }
         meta.onEdit = [this] (juce::String field, juce::String value, juce::StringArray targets)
@@ -1856,8 +2260,6 @@ public:
         bigWave.onMenu = [this] (juce::File f) { showFileMenu (f, false); };
 
         table.setMultipleSelectionEnabled (true);
-        showFolders = (bool) proc.library.getSetting ("folders", true);
-        foldersButton.setToggleState (showFolders, juce::dontSendNotification);
         foldersButton.onClick = [this]
         {
             showFolders = foldersButton.getToggleState();
@@ -1886,6 +2288,7 @@ public:
         int height = 900;
         if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
             height = juce::jlimit (600, 900, display->userArea.getHeight() - 60);
+        loadSettings();
         setSize (1280, height);
         reload();
         startTimerHz (30);
@@ -1947,9 +2350,10 @@ public:
         g.fillRect (0, 0, getWidth(), headerHeight);
         g.setColour (bottomBg);
         const int left = showFolders ? sideWidth : 0;
-        g.fillRect (left, getHeight() - bottomHeight, getWidth() - left, bottomHeight);
+        const int footer = showPlayer ? bottomHeight : 0;
+        g.fillRect (left, getHeight() - footer, getWidth() - left, footer);
         g.setColour (line);
-        g.fillRect (left, getHeight() - bottomHeight, getWidth() - left, 1);
+        g.fillRect (left, getHeight() - footer, getWidth() - left, 1);
         if (! showFolders) return;
         g.fillRect (sideWidth - 1, headerHeight, 1, getHeight() - headerHeight);
         g.setColour (muted);
@@ -1978,7 +2382,7 @@ public:
     void resized() override
     {
         // Las ventanas donde se escribe no se cierran si la lista se actualiza
-        if (renameCard == nullptr && shortcutCard == nullptr && promptCard == nullptr)
+        if (renameCard == nullptr && shortcutCard == nullptr && promptCard == nullptr && colourCard == nullptr)
         {
             overlay.reset();
             settingsCard.reset();
@@ -2002,10 +2406,18 @@ public:
         // "Similares" debajo de las casillas Carpetas y Metadatos, alineado con ellas
         similarButton.setBounds (foldersButton.getX(), 64, metaButton.getRight() - foldersButton.getX(), 30);
         headerHeight = layoutChips();
+        if (! showChips)
+        {
+            headerHeight = 66;
+            for (auto* b : chips) b->setVisible (false);
+        }
+        similarButton.setVisible (showChips && ! rows.empty());
         r.removeFromTop (headerHeight);
 
         auto side = r.removeFromLeft (showFolders ? sideWidth : 0);
-        auto bottom = r.removeFromBottom (bottomHeight);
+        auto bottom = r.removeFromBottom (showPlayer ? bottomHeight : 0);
+        playButton.setVisible (showPlayer);
+        bigWave.setVisible (showPlayer);
         playButton.setBounds (bottom.getX() + 16, bottom.getY() + 22, 48, 48);
         bigWave.setBounds (bottom.getX() + 80, bottom.getY() + 18, bottom.getWidth() - 96, 56);
         side.removeFromTop (45);
@@ -2032,7 +2444,7 @@ public:
         if (overlay != nullptr)
         {
             overlay->setBounds (getLocalBounds());
-            if (overlay->card != nullptr && (renameCard != nullptr || shortcutCard != nullptr || promptCard != nullptr))
+            if (overlay->card != nullptr && (renameCard != nullptr || shortcutCard != nullptr || promptCard != nullptr || colourCard != nullptr))
                 overlay->card->setCentrePosition (getLocalBounds().getCentre());
             overlay->toFront (false);
         }
@@ -2177,16 +2589,236 @@ public:
         applyMoves (moves, false);
     }
 
-    void applyMoves (const std::vector<Library::FileMove>& moves, bool renaming)
+    void applyMoves (const std::vector<Library::FileMove>& moves, bool renaming, const juce::NamedValueSet& extra = {})
     {
         proc.stop();
         proc.release();
         int failed = 0;
-        const auto result = proc.library.moveFiles (moves, renaming, failed);
+        const auto result = proc.library.moveFiles (moves, renaming, failed, extra);
+        for (auto& m : moves)
+            if (result.contains (m.to.getFullPathName())) followed[m.from.getFullPathName()] = m.to.getFullPathName();
         marked = result;
         if (! result.isEmpty()) selected = result[0];
         reload();
         warn (failed);
+    }
+
+    // ---------- colores por etiqueta y nombre ----------
+    void loadRules()
+    {
+        rules.clear();
+        for (auto& line : stored ("colorRules"))
+        {
+            const auto parts = juce::StringArray::fromTokens (line, "\t", "");
+            if (parts.size() == 3) rules.push_back ({ parts[0] == "name", parts[1], parts[2] });
+        }
+    }
+
+    // La etiqueta manda; si no, el texto mas largo que aparezca en el nombre
+    juce::String ruleFor (const juce::String& tag, const juce::String& name) const
+    {
+        for (auto& r : rules)
+            if (! r.byName && tag.equalsIgnoreCase (r.text)) return r.colour;
+        juce::String result;
+        int best = 0;
+        for (auto& r : rules)
+            if (r.byName && r.text.length() > best && name.containsIgnoreCase (r.text)) { result = r.colour; best = r.text.length(); }
+        return result;
+    }
+
+    void showColours()
+    {
+        dropCards();
+        colourCard = std::make_unique<ColourCard>();
+        colourCard->rules = rules;
+        for (int i = 0; i < 9; ++i) colourCard->keys[i] = colourKey (i);
+        for (auto* n : chipNames) colourCard->knownTags.add (tr8 (n));
+        for (auto& s : all)
+            if (s.tag.isNotEmpty()) colourCard->knownTags.addIfNotAlreadyThere (s.tag, true);
+        colourCard->knownTags.sort (true);
+        colourCard->onStore = [this]
+        {
+            juce::StringArray lines;
+            for (auto& r : colourCard->rules) lines.add (juce::String (r.byName ? "name" : "tag") + "\t" + r.text + "\t" + r.colour);
+            proc.library.setSetting ("colorRules", toVar (lines));
+            juce::StringArray numbers;
+            for (int k : colourCard->keys) numbers.add (juce::String (k));
+            proc.library.setSetting ("colorKeys", toVar (numbers));
+            loadRules();
+            reload();
+        };
+        colourCard->onClose = [this] { closeMenus(); };
+        colourCard->setSize (470, listYBottom());
+        colourCard->setCentrePosition (getLocalBounds().getCentre());
+        openOverlay (*colourCard);
+    }
+    static int listYBottom() { return ColourCard::listY + ColourCard::shown * ColourCard::rowHigh + 58; }
+
+    // ---------- numeros que ponen color ----------
+    int colourKey (int swatch) const
+    {
+        const auto saved = stored ("colorKeys");
+        return saved.size() == 9 ? saved[swatch].getIntValue() : swatch + 1;
+    }
+
+    // El numero pone su color en los seleccionados (o lo quita si ya lo tienen todos); el 0 lo quita
+    bool colourByNumber (const juce::KeyPress& key)
+    {
+        if (key.getModifiers().isAnyModifierKeyDown()) return false;
+        const int code = key.getKeyCode();
+        int number = code >= '0' && code <= '9' ? code - '0' : -1;
+        for (int n = 0; n <= 9; ++n)
+            if (code == juce::KeyPress::numberPad0 + n) number = n;
+        if (number < 0) return false;
+
+        juce::String colourName;
+        for (int i = 0; i < 9 && number > 0; ++i)
+            if (colourKey (i) == number) colourName = juce::String::toHexString ((juce::int64) palette[i]);
+        if (number > 0 && colourName.isEmpty()) return false;
+
+        const auto paths = current();
+        if (paths.isEmpty()) return true;
+        bool every = true;
+        for (auto& s : all)
+            if (paths.contains (s.file.getFullPathName())) every = every && s.color.equalsIgnoreCase (colourName);
+        lastColoured.clear();
+        setFieldLater (paths, "color", number == 0 || every ? juce::String() : colourName);
+        return true;
+    }
+
+    // ---------- ajustes guardados ----------
+    void loadSettings()
+    {
+        auto& library = proc.library;
+        grouping = (bool) library.getSetting ("grouping", true);
+        showMeta = (bool) library.getSetting ("meta", false);
+        showFolders = (bool) library.getSetting ("folders", true);
+        showChips = (bool) library.getSetting ("chips", true);
+        showPlayer = (bool) library.getSetting ("player", true);
+        colour = juce::jlimit (0, 4, (int) library.getSetting ("colour", 0));
+        metaButton.setToggleState (showMeta, juce::dontSendNotification);
+        foldersButton.setToggleState (showFolders, juce::dontSendNotification);
+        // Las columnas guardadas por la version anterior no tenian "Tipo"
+        const int old = (int) library.getSetting ("visible", 63);
+        const int mask = (int) library.getSetting ("columns", (old & 15) | 16 | ((old & 48) << 1));
+        for (int i = 0; i < numFields; ++i) columnBar.visible[i] = meta.visible[i] = (mask & (1 << i)) != 0;
+        columnBar.layout.reset();
+        const auto order = stored ("columnOrder"), widths = stored ("columnWidths");
+        juce::Array<int> ids;
+        for (auto& id : order)
+            if (id.getIntValue() >= 0 && id.getIntValue() < numColumns) ids.addIfNotAlreadyThere (id.getIntValue());
+        for (int i = 0; i < numColumns; ++i)
+        {
+            if (ids.size() == numColumns) columnBar.layout.order[i] = ids[i];
+            columnBar.layout.width[i] = juce::jlimit (0, 2000, widths[i].getIntValue());
+        }
+        loadShortcuts();
+        loadRules();
+    }
+
+    void showPresetMenu()
+    {
+        juce::PopupMenu m;
+        m.setLookAndFeel (&theme);
+        const juce::Component::SafePointer<Editor> safe (this);
+        m.addItem ("Guardar Preset", [safe] { if (safe != nullptr) safe->savePreset(); });
+        m.addItem ("Cargar Preset", [safe] { if (safe != nullptr) safe->loadPreset(); });
+        m.addItem ("Default", [safe] { if (safe != nullptr) safe->defaultPreset(); });
+        const auto row = settingsCard != nullptr ? settingsCard->getScreenBounds().removeFromBottom (48) : getScreenBounds();
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (row).withStandardItemHeight (30));
+    }
+
+    void savePreset()
+    {
+        closeMenus();
+        chooser = std::make_unique<juce::FileChooser> ("Guardar Preset",
+                      juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Mi preset.smpreset"), "*.smpreset");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& c)
+                              {
+                                  if (c.getResult() == juce::File()) return;
+                                  auto* root = new juce::DynamicObject();
+                                  const juce::var preset (root);
+                                  root->setProperty ("sampleManagerPreset", 1);
+                                  root->setProperty ("settings", proc.library.exportSettings());
+                                  if (! c.getResult().withFileExtension ("smpreset").replaceWithText (juce::JSON::toString (preset)))
+                                      message ("No se pudo guardar el preset.");
+                              });
+    }
+
+    void loadPreset()
+    {
+        closeMenus();
+        chooser = std::make_unique<juce::FileChooser> ("Cargar Preset",
+                      juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.smpreset");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& c)
+                              {
+                                  if (! c.getResult().existsAsFile()) return;
+                                  const auto preset = juce::JSON::parse (c.getResult());
+                                  if (! preset.hasProperty ("sampleManagerPreset") || ! preset["settings"].isObject())
+                                  {
+                                      message ("Ese archivo no es un preset de Sample Manager.");
+                                      return;
+                                  }
+                                  applySettings (preset["settings"]);
+                              });
+    }
+
+    void defaultPreset()
+    {
+        closeMenus();
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+            .withIconType (juce::MessageBoxIconType::QuestionIcon)
+            .withTitle ("Sample Manager")
+            .withMessage (tr8 ("Todos los ajustes vuelven a como ven\xc3\xad""an: colores, atajos, columnas, patrones y b\xc3\xbasquedas guardadas. Tus carpetas y audios no se tocan. \xc2\xbf""Continuar?"))
+            .withButton ("Default")
+            .withButton ("Cancelar")
+            .withAssociatedComponent (this),
+            [safe = juce::Component::SafePointer<Editor> (this)] (int result)
+            {
+                if (safe != nullptr && result == 1) safe->applySettings ({});
+            });
+    }
+
+    void applySettings (const juce::var& values)
+    {
+        proc.library.importSettings (values);
+        chipFilter.clear();
+        loadSettings();
+        reload();
+        table.grabKeyboardFocus();
+    }
+
+    void message (const juce::String& text)
+    {
+        juce::NativeMessageBox::showAsync (juce::MessageBoxOptions()
+            .withIconType (juce::MessageBoxIconType::WarningIcon)
+            .withTitle ("Sample Manager")
+            .withMessage (text)
+            .withButton ("OK")
+            .withAssociatedComponent (this), nullptr);
+    }
+
+    // Solo la salida de audio
+    void showAudio()
+    {
+       #if JucePlugin_Build_Standalone
+        if (auto* holder = juce::StandalonePluginHolder::getInstance())
+        {
+            auto selector = std::make_unique<juce::AudioDeviceSelectorComponent> (holder->deviceManager, 0, 0, 2, 2, false, false, true, false);
+            selector->setSize (480, 320);
+            juce::DialogWindow::LaunchOptions options;
+            options.content.setOwned (selector.release());
+            options.dialogTitle = "Audio";
+            options.componentToCentreAround = this;
+            options.dialogBackgroundColour = panel;
+            options.useNativeTitleBar = true;
+            options.resizable = false;
+            options.launchAsync();
+        }
+       #endif
     }
 
     void showFileMenu (const juce::File& file, bool fromList, juce::Rectangle<int> anchor = {})
@@ -2268,13 +2900,50 @@ public:
         return row;
     }
 
-    void editLater (const juce::String& path, int what, bool inMeta, bool asMenu)
+    // Si el sonido se acaba de renombrar, su ruta nueva
+    juce::String latest (juce::String path) const
     {
-        juce::Timer::callAfterDelay (150, [safe = juce::Component::SafePointer<Editor> (this), path, what, inMeta, asMenu]
+        for (int i = 0; i < 4 && ! juce::File (path).existsAsFile(); ++i)
+        {
+            const auto found = followed.find (path);
+            if (found == followed.end()) break;
+            path = found->second;
+        }
+        return path;
+    }
+
+    int rowOf (const juce::String& path) const
+    {
+        for (int i = 0; i < (int) rows.size(); ++i)
+            if (rows[(size_t) i].s.file.getFullPathName() == path || rows[(size_t) i].members.contains (path)) return i;
+        return -1;
+    }
+
+    // TAB + flechas: el dato de al lado del mismo sonido
+    void sideStep (EditCell& cell, const juce::String& path, int field, bool inMeta, int step)
+    {
+        juce::Array<int> order;
+        if (inMeta) { for (int i = 0; i < numFields; ++i) if (meta.visible[i]) order.add (i); }
+        else
+            for (int id : columnBar.layout.order)
+                if (id != soundColumn && (id == 0 || columnBar.visible[id])) order.add (id);
+        const int at = order.indexOf (field) + step;
+        if (order.indexOf (field) < 0 || at < 0 || at >= order.size()) return;
+        const int next = order[at];
+        followed.erase (path);
+        cell.hideEditor (false);
+        editLater (path, next, inMeta, false, true);
+    }
+
+    void editLater (const juce::String& from, int what, bool inMeta, bool asMenu, bool keep = false)
+    {
+        juce::Timer::callAfterDelay (150, [safe = juce::Component::SafePointer<Editor> (this), from, what, inMeta, asMenu, keep]
         {
             if (safe == nullptr) return;
             safe->reload();
-            const int row = safe->goTo (path);
+            const auto path = safe->latest (from);
+            // Entre datos del mismo sonido se conserva la seleccion
+            const int row = keep && safe->rowOf (path) >= 0 ? safe->rowOf (path) : safe->goTo (path);
             if (row < 0) return;
             if (what == colourEdit) { safe->lastColoured = juce::StringArray (path); safe->showFileMenu (juce::File (path), true,
                                      safe->table.localAreaToGlobal (safe->table.getRowPosition (row, true).withTrimmedLeft (70).withWidth (200)));
@@ -2379,6 +3048,7 @@ public:
         renameCard.reset();
         shortcutCard.reset();
         promptCard.reset();
+        colourCard.reset();
     }
 
     void showRename (const juce::StringArray& paths, bool advanced = false)
@@ -2556,7 +3226,20 @@ public:
             resized();
         }
         else if (id == "add") chooseFolder();
-        else if (id == "write") confirmWrite();
+        else if (id == "chips")
+        {
+            showChips = ! showChips;
+            if (! showChips) chipFilter.clear();
+            proc.library.setSetting ("chips", showChips);
+            refresh();
+            resized();
+        }
+        else if (id == "player")
+        {
+            showPlayer = ! showPlayer;
+            proc.library.setSetting ("player", showPlayer);
+            resized();
+        }
         else if (id == "settings") showSettings();
         else if (id == "undo") stepHistory (false);
         else if (id == "redo") stepHistory (true);
@@ -2580,6 +3263,7 @@ public:
         const auto pressed = Shortcut::of (key);
         for (int i = 0; i < numActions; ++i)
             if (shortcuts[i].code != 0 && shortcuts[i] == pressed) { run (actions[i].id); return true; }
+        if (colourByNumber (key)) return true;
         if (pressed == Shortcut { 'Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier })
         {
             stepHistory (true);
@@ -2622,32 +3306,6 @@ public:
         shortcutCard->grabKeyboardFocus();
     }
 
-    // Escribe en los archivos todo lo que se ve (seleccionados, o todos)
-    void confirmWrite()
-    {
-        closeMenus();
-        juce::StringArray paths;
-        if (table.getNumSelectedRows() > 1) paths = selectedPaths();
-        else for (auto& s : all) paths.add (s.file.getFullPathName());
-        if (paths.isEmpty()) return;
-        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
-            .withIconType (juce::MessageBoxIconType::QuestionIcon)
-            .withTitle ("Sample Manager")
-            .withMessage (tr8 ("Se escribir\xc3\xa1n Nombre, Autor, BPM, Nota, Tipo, Comentario, Etiqueta y color en ")
-                          + juce::String (paths.size()) + (paths.size() == 1 ? " archivo" : " archivos")
-                          + tr8 (" (MP3, WAV y AIFF). Se puede deshacer con Ctrl+Z mientras no cierres el programa. \xc2\xbf""Continuar?"))
-            .withButton ("Escribir")
-            .withButton ("Cancelar")
-            .withAssociatedComponent (this),
-            [safe = juce::Component::SafePointer<Editor> (this), paths] (int result)
-            {
-                if (safe == nullptr || result != 1) return;
-                safe->proc.release();
-                safe->warnTags (safe->proc.library.writeAll (paths));
-                safe->table.grabKeyboardFocus();
-            });
-    }
-
     void warnTags (int failed)
     {
         if (failed > 0)
@@ -2678,6 +3336,7 @@ public:
         auto* view = dynamic_cast<RowView*> (existing);
         if (row < 0 || row >= (int) rows.size()) { delete existing; return nullptr; }
         if (view == nullptr) { delete existing; view = new RowView(); }
+        view->layout = &columnBar.layout;
 
         const auto item = rows[(size_t) row];
         const auto path = item.s.file.getFullPathName();
@@ -2693,6 +3352,7 @@ public:
             {
                 if (safe != nullptr) safe->tabFrom (c->targets.isEmpty() ? juce::StringArray (path) : c->targets, i, false, false, back);
             };
+            cell.onSide = [safe, path, i, c = &cell] (int step) { if (safe != nullptr) safe->sideStep (*c, path, i, false, step); };
             cell.onMenuShown = [safe, path, i] { if (safe != nullptr) safe->hookMenu (safe->targetsFor (path), i, false); };
             cell.events = rowEvents (row);
             cell.getTargets = [safe, path] { return safe != nullptr ? safe->targetsFor (path) : juce::StringArray (path); };
@@ -2774,17 +3434,11 @@ private:
         }
         std::vector<Library::Change> changes;
         juce::NamedValueSet settings;
-        if (field == "name" && paths.size() > 1 && value.toString().isNotEmpty())
-        {
-            // El mismo nombre para varios: se numeran en orden alfabetico
-            std::vector<juce::String> ordered (paths.begin(), paths.end());
-            std::stable_sort (ordered.begin(), ordered.end(), [] (const juce::String& a, const juce::String& b)
-                              { return juce::File (a).getFileName().compareNatural (juce::File (b).getFileName()) < 0; });
-            for (size_t i = 0; i < ordered.size(); ++i)
-                changes.push_back ({ ordered[i], field, value.toString() + " " + juce::String ((int) i + 1).paddedLeft ('0', 2) });
-        }
-        else
-            for (auto& p : paths) changes.push_back ({ p, field, value });
+        if (field == "name") { renameTo (paths, value.toString()); return; }
+        for (auto& p : paths) changes.push_back ({ p, field, value });
+        // Una etiqueta con color propio manda sobre el color puesto a mano
+        if (field == "tag" && ! ruleFor (value.toString(), {}).isEmpty())
+            for (auto& p : paths) changes.push_back ({ p, "color", juce::String() });
 
         // Si se vuelve a usar una etiqueta quitada, reaparece arriba
         if (field == "tag")
@@ -2803,9 +3457,47 @@ private:
             table.grabKeyboardFocus();
     }
 
+    // El nombre escrito pasa a ser el del archivo original (y va a sus metadatos). Ctrl+Z vuelve atras.
+    void renameTo (juce::StringArray paths, const juce::String& typed)
+    {
+        const auto base = typed.removeCharacters ("<>:\"/\\|?*").trim().trimCharactersAtEnd (" .");
+        if (base.isEmpty()) { reload(); return; }
+        std::vector<juce::String> ordered (paths.begin(), paths.end());
+        std::stable_sort (ordered.begin(), ordered.end(), [] (const juce::String& a, const juce::String& b)
+                          { return juce::File (a).getFileName().compareNatural (juce::File (b).getFileName()) < 0; });
+        juce::NamedValueSet extra;
+        if (! ruleFor ({}, base).isEmpty()) extra.set ("color", juce::String());
+
+        std::vector<Library::FileMove> moves;
+        std::vector<Library::Change> same;
+        juce::StringArray taken;
+        for (size_t i = 0; i < ordered.size(); ++i)
+        {
+            const juce::File from (ordered[i]);
+            const auto wanted = ordered.size() > 1 ? base + " " + juce::String ((int) i + 1).paddedLeft ('0', 2) : base;
+            const auto ext = from.getFileExtension();
+            auto to = from.getSiblingFile (wanted + ext);
+            for (int n = 2; taken.contains (to.getFullPathName(), true) || (to.exists() && ! paths.contains (to.getFullPathName(), true)); ++n)
+                to = from.getSiblingFile (wanted + " (" + juce::String (n) + ")" + ext);
+            taken.add (to.getFullPathName());
+            if (to.getFullPathName() != from.getFullPathName()) moves.push_back ({ from, to });
+            else same.push_back ({ ordered[i], "name", wanted });
+        }
+        if (! moves.empty()) applyMoves (moves, true, extra);
+        else
+        {
+            proc.release();
+            warnTags (proc.library.edit (same));
+        }
+        if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+            table.grabKeyboardFocus();
+    }
+
     void reload()
     {
         all = proc.library.snapshot();
+        for (auto& s : all)
+            if (s.color.isEmpty()) s.color = ruleFor (s.tag, s.name);
         searches = stored ("searches");
         folderModel.folders = proc.library.getFolders();
         folderModel.counts.assign ((size_t) folderModel.folders.size() + 1, 0);
@@ -3195,7 +3887,7 @@ private:
         table.setBounds (tableArea.withHeight (juce::jmin (wanted, available)));
         table.updateContent();
         columnBar.rowWidth = table.getVisibleContentWidth();
-        similarButton.setVisible (! rows.empty());
+        similarButton.setVisible (showChips && ! rows.empty());
         columnBar.repaint();
     }
 
@@ -3287,6 +3979,7 @@ private:
             safe->renameCard.reset();
             safe->shortcutCard.reset();
             safe->promptCard.reset();
+            safe->colourCard.reset();
             safe->repaint();
             // El teclado vuelve a la lista, para que Ctrl+Z y las flechas sigan funcionando
             if (safe->similarTo.isEmpty()) safe->table.grabKeyboardFocus();
@@ -3311,7 +4004,7 @@ private:
         settingsCard->grouping = grouping;
         settingsCard->colour = colour;
         settingsCard->standalone = proc.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
-        settingsCard->canRestore = ! stored ("hiddenTags").isEmpty();
+        settingsCard->canRestore = proc.library.canRestore (current());
         settingsCard->setBounds (16, 56, 264, settingsCard->wantedHeight());
         settingsCard->onGrouping = [this]
         {
@@ -3341,28 +4034,30 @@ private:
         {
             juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->showShortcuts(); });
         };
-        settingsCard->onWrite = [safe = juce::Component::SafePointer<Editor> (this)]
+        settingsCard->onColours = [safe = juce::Component::SafePointer<Editor> (this)]
         {
-            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->confirmWrite(); });
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->showColours(); });
         };
         settingsCard->onRestore = [safe = juce::Component::SafePointer<Editor> (this)]
         {
             juce::MessageManager::callAsync ([safe]
             {
                 if (safe == nullptr) return;
-                juce::NamedValueSet settings;
-                settings.set ("hiddenTags", toVar ({}));
-                safe->proc.library.edit ({}, settings);
+                const auto paths = safe->current();
+                safe->closeMenus();
+                safe->proc.stop();
+                safe->proc.release();
+                safe->marked.clear();
+                const int failed = safe->proc.library.restore (paths);
+                safe->reload();
+                safe->warn (failed);
             });
         };
-        settingsCard->onAudio = [this]
+        settingsCard->onAudio = [safe = juce::Component::SafePointer<Editor> (this)]
         {
-            closeMenus();
-            if (auto* window = findParentComponentOfClass<juce::DocumentWindow>())
-                for (auto* child : window->getChildren())
-                    if (auto* b = dynamic_cast<juce::TextButton*> (child))
-                        if (b->getButtonText() == "Options") b->triggerClick();
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->closeMenus(); safe->showAudio(); } });
         };
+        settingsCard->onPreset = [this] { showPresetMenu(); };
         openOverlay (*settingsCard);
     }
 
@@ -3400,6 +4095,10 @@ private:
     std::unique_ptr<RenameCard> renameCard;
     std::unique_ptr<ShortcutCard> shortcutCard;
     std::unique_ptr<PromptCard> promptCard;
+    std::unique_ptr<ColourCard> colourCard;
+    std::vector<ColourRule> rules;
+    std::map<juce::String, juce::String> followed;   // ruta antigua -> nueva
+    bool showChips = true, showPlayer = true;
     Shortcut shortcuts[numActions];
     juce::StringArray marked, lastColoured;
     TabListener menuKeys;

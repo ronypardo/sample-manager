@@ -9,7 +9,7 @@
 - Arrastra carpetas o audios a la ventana, o usa "+ Agregar".
 - Arrastra la onda o el nombre hacia tu DAW o al Explorador.
 - Doble clic en un dato para editarlo. Clic derecho en la barra de columnas para mostrar u ocultar.
-- Clic derecho en "Sample Manager": Ajustes (packs, color, Renombrado, Atajos, escribir datos en los archivos).
+- Clic derecho en "Sample Manager": Ajustes (packs, color, Colores, Renombrado, Atajos, Restaurar, Audio, Preset).
 - Flechas del teclado: recorrer y escuchar. Ctrl y Shift + clic: seleccionar varios.
 - Arrastra sonidos sobre una carpeta para **mover el archivo original**.
 - Clic derecho en uno o varios sonidos: abrir ubicacion, renombrar, elegir color.
@@ -22,11 +22,18 @@
 - Ajustes > Renombrado: editar opciones y patrones, mayusculas, separador, cifras, buscar y reemplazar.
 - Teclas: A abre la ubicacion, R renombra, M metadatos, C carpetas. Todas se cambian en Ajustes > Atajos.
 - BPM y Nota: "Agregar..." al final del menu para poner los tuyos (128, 150-180, F#m).
+- Escribir un Nombre cambia tambien el nombre del archivo original (Ctrl+Z vuelve atras).
+- TAB: al soltarlo pasa al sonido siguiente. Con TAB pulsado, flecha derecha/izquierda pasa a otro dato.
+- Numeros 1-9: ponen o quitan su color en los seleccionados; 0 quita el color. Se eligen en Ajustes > Colores.
+- Ajustes > Colores: un color fijo para una etiqueta o para un texto del nombre.
+- Columnas: arrastra un titulo para moverlo, su borde para el ancho; doble clic vuelve a lo normal.
+- B oculta las busquedas y Similares; P oculta el reproductor.
 
 ## Metadatos en los archivos
 - Lo que edites (Nombre, Autor, BPM, Nota, Tipo, Comentario, Etiqueta y color) se escribe como ID3v2 dentro
   de los MP3, WAV y AIFF. Mp3tag lee los campos normales; Tipo y color van como TYPE y SM_COLOR.
-- "Escribir datos en los archivos" guarda lo que ya tenias antes de esta version (los seleccionados, o todos).
+- Se guarda solo, al pulsar Enter o hacer cualquier cambio. En Mp3tag la Etiqueta aparece como "Genero".
+- "Restaurar" devuelve los sonidos seleccionados a su nombre y datos originales (cambios hechos desde esta version).
 
 ## Limites de la version 1.0
 - En FLAC y OGG los datos se guardan solo en el programa: si mueves esos archivos desde Windows se pierden.

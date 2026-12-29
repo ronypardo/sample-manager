@@ -32,8 +32,13 @@ public:
     // Devuelve cuantos archivos no se pudieron escribir (los datos quedan igualmente en el programa).
     int edit (const std::vector<Change>& changes, const juce::NamedValueSet& newSettings = {});
 
-    // Escribe en los archivos todos los datos que muestra el programa
-    int writeAll (const juce::StringArray& paths);
+    // Devuelve esos sonidos a como estaban antes de que el programa los cambiara (nombre y metadatos)
+    int restore (const juce::StringArray& paths);
+    bool canRestore (const juce::StringArray& paths) const;
+
+    // Los ajustes completos, para guardar y cargar presets
+    juce::var exportSettings() const;
+    void importSettings (const juce::var& values);
 
     bool canUndo() const { return ! undoStack.empty(); }
     bool undo (int& failed) { return step (undoStack, redoStack, failed); }
@@ -42,7 +47,8 @@ public:
     // Mueve o renombra los archivos ORIGINALES, conservando favoritos y datos editados.
     // Devuelve las rutas nuevas; nunca sobrescribe un archivo existente.
     struct FileMove { juce::File from, to; };
-    juce::StringArray moveFiles (const std::vector<FileMove>& moves, bool renaming, int& failed);
+    juce::StringArray moveFiles (const std::vector<FileMove>& moves, bool renaming, int& failed,
+                                 const juce::NamedValueSet& extra = {});
 
     std::vector<Sample> snapshot() const;
     juce::StringArray getFolders() const;
@@ -81,6 +87,8 @@ private:
     void relocate (const std::vector<FileMove>&);
     bool writeFields (const juce::String& path, const juce::StringArray& fields, std::vector<TagWrite>& previous);
     void refreshSample (const juce::String& path);
+    void keepOriginal (const juce::String& path, const Frames& old);
+    void addShownValues (const juce::String& path, juce::StringArray& fields);
     std::vector<State> undoStack, redoStack;
 
     mutable juce::CriticalSection lock;

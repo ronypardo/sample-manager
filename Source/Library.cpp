@@ -691,6 +691,7 @@ bool Library::writeFields (const juce::String& path, const juce::StringArray& fi
     const auto old = readFrames (juce::File (path), frames, ok);
     if (! ok || ! writeFrames (juce::File (path), frames)) return false;
     previous.push_back ({ path, old });
+    keepOriginal (path, old);
     {
         const juce::ScopedLock sl (lock);
         const auto e = edits.getProperty (idFor (path), {});
@@ -701,6 +702,49 @@ bool Library::writeFields (const juce::String& path, const juce::StringArray& fi
     }
     refreshSample (path);
     return true;
+}
+
+// Guarda, la primera vez que se toca, como estaba cada dato dentro del archivo
+void Library::keepOriginal (const juce::String& path, const Frames& old)
+{
+    const juce::ScopedLock sl (lock);
+    const auto e = edits.getProperty (idFor (path), {});
+    if (! e.isObject()) return;
+    if (! e["original"].isObject()) e.getDynamicObject()->setProperty ("original", makeObject());
+    const auto original = e["original"];
+    juce::Array<juce::var> frames;
+    if (auto* a = original["frames"].getArray()) frames = *a;
+    for (auto& f : old)
+    {
+        bool known = false;
+        for (auto& pair : frames) known = known || pair[0].toString() == f.first;
+        if (! known) frames.add (juce::Array<juce::var> { f.first, f.second });
+    }
+    original.getDynamicObject()->setProperty ("frames", frames);
+}
+
+// Al cambiar un dato se guardan tambien los demas que muestra el programa (por ejemplo una etiqueta
+// deducida del nombre), para que Mp3tag vea lo mismo
+void Library::addShownValues (const juce::String& path, juce::StringArray& fields)
+{
+    const juce::ScopedLock sl (lock);
+    const juce::File file (path);
+    for (auto s : samples)
+    {
+        if (s.file != file) continue;
+        applyEdits (s);
+        const auto e = edits.getProperty (idFor (path), {});
+        if (! e.isObject()) return;
+        const std::pair<const char*, juce::String> values[] = { { "name", s.name }, { "author", s.author },
+            { "bpm", s.bpm }, { "key", s.key }, { "tag", s.tag }, { "comment", s.comment }, { "type", s.type }, { "color", s.color } };
+        for (auto& v : values)
+            if (v.second.isNotEmpty())
+            {
+                e.getDynamicObject()->setProperty (v.first, v.second);
+                fields.addIfNotAlreadyThere (v.first);
+            }
+        return;
+    }
 }
 
 int Library::edit (const std::vector<Change>& changes, const juce::NamedValueSet& newSettings)
@@ -723,7 +767,13 @@ int Library::edit (const std::vector<Change>& changes, const juce::NamedValueSet
     }
     int failed = 0;
     for (auto& f : touched)
-        if (canTag (f.first) && ! writeFields (f.first, f.second, before.tags)) ++failed;
+    {
+        bool tagged = false;
+        for (auto& field : f.second) tagged = tagged || frameFor (field).isNotEmpty();
+        if (! tagged || ! canTag (f.first)) continue;
+        addShownValues (f.first, f.second);
+        if (! writeFields (f.first, f.second, before.tags)) ++failed;
+    }
     remember (std::move (before));
     save();
     if (scanning) startThread();
@@ -731,43 +781,93 @@ int Library::edit (const std::vector<Change>& changes, const juce::NamedValueSet
     return failed;
 }
 
-int Library::writeAll (const juce::StringArray& paths)
+bool Library::canRestore (const juce::StringArray& paths) const
 {
+    const juce::ScopedLock sl (lock);
+    for (auto& p : paths)
+        if (auto* e = edits.getProperty (idFor (p), {}).getDynamicObject())
+            for (auto& property : e->getProperties())
+                if (property.name.toString() != "favorite") return true;
+    return false;
+}
+
+int Library::restore (const juce::StringArray& paths)
+{
+    if (! canRestore (paths)) return 0;
     const bool scanning = isThreadRunning();
     stopThread (10000);
-    auto before = capture();
     int failed = 0;
-    for (auto& path : paths)
+    auto before = capture();
+
+    std::vector<FileMove> moves;
     {
-        if (! canTag (path)) continue;
-        juce::StringArray fields;
+        const juce::ScopedLock sl (lock);
+        for (auto& p : paths)
+        {
+            const juce::File file (p);
+            const auto name = edits.getProperty (idFor (p), {})["original"]["file"].toString();
+            if (name.isNotEmpty() && name != file.getFileName()) moves.push_back ({ file, file.getSiblingFile (name) });
+        }
+    }
+    before.moves = moveOnDisk (moves, failed);
+
+    juce::StringArray now;
+    for (auto& p : paths)
+    {
+        auto actual = p;
+        for (auto& m : before.moves)
+            if (m.from.getFullPathName() == p) actual = m.to.getFullPathName();
+        now.add (actual);
+
+        juce::var e;
         {
             const juce::ScopedLock sl (lock);
-            const juce::File file (path);
-            for (auto s : samples)
-            {
-                if (s.file != file) continue;
-                applyEdits (s);
-                const auto id = idFor (path);
-                if (! edits.getProperty (id, {}).isObject()) edits.getDynamicObject()->setProperty (id, makeObject());
-                const std::pair<const char*, juce::String> values[] = { { "name", s.name }, { "author", s.author },
-                    { "bpm", s.bpm }, { "key", s.key }, { "tag", s.tag }, { "comment", s.comment }, { "type", s.type }, { "color", s.color } };
-                for (auto& v : values)
-                    if (v.second.isNotEmpty())
-                    {
-                        edits.getProperty (id, {}).getDynamicObject()->setProperty (v.first, v.second);
-                        fields.add (v.first);
-                    }
-                break;
-            }
+            e = edits.getProperty (idFor (p), {}).clone();
         }
-        if (! writeFields (path, fields, before.tags)) ++failed;
+        Frames frames;
+        if (auto* a = e["original"]["frames"].getArray())
+            for (auto& pair : *a) frames[pair[0].toString()] = pair[1].toString();
+        if (! frames.empty() && canTag (actual))
+        {
+            bool ok = false;
+            const auto old = readFrames (juce::File (actual), frames, ok);
+            if (! ok || ! writeFrames (juce::File (actual), frames)) { ++failed; continue; }
+            before.tags.push_back ({ p, old });
+        }
+        const juce::ScopedLock sl (lock);
+        edits.getDynamicObject()->removeProperty (idFor (p));
+        if ((bool) e["favorite"])
+        {
+            auto kept = makeObject();
+            kept.getDynamicObject()->setProperty ("favorite", true);
+            edits.getDynamicObject()->setProperty (idFor (actual), kept);
+        }
     }
-    if (! before.tags.empty()) remember (std::move (before));
+    {
+        const juce::ScopedLock sl (lock);
+        relocate (before.moves);
+    }
+    for (auto& p : now) refreshSample (p);
+    remember (std::move (before));
     save();
     if (scanning) startThread();
     sendChangeMessage();
     return failed;
+}
+
+juce::var Library::exportSettings() const
+{
+    const juce::ScopedLock sl (lock);
+    return settings.clone();
+}
+
+void Library::importSettings (const juce::var& values)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        settings = values.isObject() ? values.clone() : makeObject();
+    }
+    save();
 }
 
 Library::State Library::capture() const
@@ -829,7 +929,8 @@ void Library::relocate (const std::vector<FileMove>& done)
     std::sort (samples.begin(), samples.end(), byFileName);
 }
 
-juce::StringArray Library::moveFiles (const std::vector<FileMove>& moves, bool renaming, int& failed)
+juce::StringArray Library::moveFiles (const std::vector<FileMove>& moves, bool renaming, int& failed,
+                                      const juce::NamedValueSet& extra)
 {
     stopThread (10000);
     failed = 0;
@@ -857,6 +958,11 @@ juce::StringArray Library::moveFiles (const std::vector<FileMove>& moves, bool r
                         break;
                     }
                 e.getDynamicObject()->setProperty ("name", d.to.getFileNameWithoutExtension());
+                for (int i = 0; i < extra.size(); ++i) e.getDynamicObject()->setProperty (extra.getName (i), extra.getValueAt (i));
+                // El primer nombre que tuvo, para "Restaurar"
+                if (! e["original"].isObject()) e.getDynamicObject()->setProperty ("original", makeObject());
+                if (e["original"]["file"].toString().isEmpty())
+                    e["original"].getDynamicObject()->setProperty ("file", d.from.getFileName());
             }
             kept.push_back (e);
         }
