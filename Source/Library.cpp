@@ -287,7 +287,7 @@ bool readLayout (const juce::File& file, Layout& l)
         const juce::int64 size = 10 + synchsafeAt (head + 6) + ((head[5] & 0x10) != 0 ? 10 : 0);
         if (size > length || size > 32000000) return false;
         in.setPosition (0);
-        in.readIntoMemoryBlock (l.tag, (ssize_t) size);
+        in.readIntoMemoryBlock (l.tag, (std::ptrdiff_t) size);
         l.audioStart = size;
         return true;
     }
@@ -307,7 +307,7 @@ bool readLayout (const juce::File& file, Layout& l)
         {
             if (size > 32000000) return false;
             l.tag.reset();
-            in.readIntoMemoryBlock (l.tag, (ssize_t) size);
+            in.readIntoMemoryBlock (l.tag, (std::ptrdiff_t) size);
         }
         else l.chunks.push_back ({ pos, 8 + size });
         pos += 8 + size + (size & 1);

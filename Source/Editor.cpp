@@ -1182,7 +1182,7 @@ struct RenameCard : juce::Component
             for (auto& o : options) there = there || o.name == d.name;
             if (! there) missing.push_back (d);
         }
-        auto startAdding = [this]
+        auto startAdding = [this, safe = juce::Component::SafePointer<juce::Component> (this)]
         {
             adding = true;
             newName.clear();
@@ -1190,7 +1190,7 @@ struct RenameCard : juce::Component
             rebuild();
             // El foco se pide cuando el menu ya se ha cerrado del todo
             for (int delay : { 20, 150, 350 })
-                juce::Timer::callAfterDelay (delay, [safe = juce::Component::SafePointer<juce::Component> (this)]
+                juce::Timer::callAfterDelay (delay, [safe]
                 {
                     auto* card = dynamic_cast<RenameCard*> (safe.getComponent());
                     if (card != nullptr && card->adding && ! card->newName.hasKeyboardFocus (true) && ! card->newText.hasKeyboardFocus (true))
