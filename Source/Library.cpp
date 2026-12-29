@@ -438,7 +438,7 @@ void guessFromName (Sample& s)
     if (s.tag.isEmpty())
     {
         const char* pairs[][2] = { { "kick", "Kick" }, { "snare", "Snare" }, { "clap", "Clap" }, { "hat", "Hi-Hat" },
-            { "conga", "Conga" }, { "perc", "Perc" }, { "shaker", "Perc" }, { "bass", "Bass" }, { "808", "808" },
+            { "conga", "Conga" }, { "timbal", "Timbal" }, { "bongo", "Bongo" }, { "perc", "Perc" }, { "shaker", "Perc" }, { "bass", "Bass" }, { "808", "808" },
             { "drum", "Drums" }, { "vocal", "Voz" }, { "vox", "Voz" }, { "synth", "Synth" }, { "guitar", "Guitarra" },
             { "piano", "Piano" }, { "pad", "Pad" }, { "fx", "FX" } };
         const auto lower = s.name.toLowerCase();

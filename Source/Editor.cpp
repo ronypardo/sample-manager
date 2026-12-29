@@ -21,8 +21,11 @@ constexpr int numFields = 7, typeField = 4, commentField = 5, tagField = 6;
 const char* const fieldKeys[numFields] = { "name", "author", "bpm", "key", "type", "comment", "tag" };
 const char* const fieldTitles[numFields] = { "Nombre", "Autor", "BPM", "Nota", "Tipo", "Comentario", "Etiqueta" };
 
-// Las etiquetas fijas de la cabecera del boceto
-const char* const chipNames[10] = { "Bass", "Drums", "Kick", "Snare", "Percusi\xc3\xb3n", "Synth", "Voz", "Guitarra", "Limpio", "Seco" };
+// Las palabras de busqueda fijas de la cabecera
+const char* const chipNames[10] = { "Kick", "Snare", "Timbal", "Conga", "Bongo", "Bass", "Guitar", "Piano", "Synth", "Vocal" };
+// Otras formas de escribir cada una
+const char* const chipWords[10] = { "kick,bombo", "snare", "timbal", "conga", "bongo,bong\xc3\xb3", "bass,bajo,808", "guitar", "piano", "synth,sinte",
+                                    "vocal,voz,vox,voces" };
 
 constexpr int headerBase = 104, chipRowStep = 32, chipWidth = 68, chipHeight = 26, bottomHeight = 92, sideWidth = 200, metaWidth = 288,
               columnsHeight = 46, rowHeight = 65;
@@ -52,27 +55,55 @@ juce::String fieldOf (const Sample& s, int i)
                  case 3: return s.key;  case 4: return s.type; case 5: return s.comment; default: return s.tag; }
 }
 
-bool tagIn (const Sample& s, const juce::String& list)
+int chipIndex (const juce::String& chip)
 {
-    return s.tag.isNotEmpty() && juce::StringArray::fromTokens (list, ",", "").contains (s.tag, true);
+    for (int i = 0; i < 10; ++i)
+        if (chip.equalsIgnoreCase (chipNames[i])) return i;
+    return -1;
 }
 
+// Si la etiqueta ya es de un grupo, manda ella; si no, se busca en el nombre
 bool matchesChip (const Sample& s, const juce::String& chip)
 {
-    const auto words = s.name + " " + s.comment + " " + s.tag;
-    if (chip == "Bass")                  return tagIn (s, "Bass,Bajo,808");
-    if (chip == "Drums")                 return tagIn (s, "Drums,Drum");
-    if (chip == tr8 (chipNames[4]))      return tagIn (s, "Perc,Conga,Hi-Hat,Clap") || s.tag.equalsIgnoreCase (chip);
-    if (chip == "Limpio")                return words.containsIgnoreCase ("limpi") || words.containsIgnoreCase ("clean");
-    if (chip == "Seco")                  return words.containsIgnoreCase ("seco") || words.containsIgnoreCase ("seca") || words.containsIgnoreCase ("dry");
-    return s.tag.equalsIgnoreCase (chip);
+    const int wanted = chipIndex (chip);
+    if (wanted < 0) return s.tag.equalsIgnoreCase (chip);
+    for (int i = 0; i < 10; ++i)
+        for (auto& w : juce::StringArray::fromTokens (tr8 (chipWords[i]), ",", ""))
+            if (s.tag.equalsIgnoreCase (w) || s.tag.equalsIgnoreCase (w + "s") || s.tag.equalsIgnoreCase (w + "ra")) return i == wanted;
+    for (auto& w : juce::StringArray::fromTokens (tr8 (chipWords[wanted]), ",", ""))
+        if (s.name.containsIgnoreCase (w)) return true;
+    return false;
 }
 
 const juce::uint32 palette[9] = { 0xff8e3f8a, 0xffb34a2c, 0xff3c7d1f, 0xff2f7a5c, 0xff3d5f9e, 0xff66449e, 0xff8a5a00, 0xff1f7478, 0xffa33b5c };
 
+// "none" = sin color (gris neutro)
+const juce::uint32 noColour = 0xff474c58;
+
+juce::Colour colourFromText (const juce::String& text)
+{
+    return juce::Colour (text == "none" ? noColour : (juce::uint32) text.getHexValue64());
+}
+
+// 0-8 = paleta, 9 = sin color
+juce::String colourText (int i)
+{
+    return i >= 0 && i < 9 ? juce::String::toHexString ((juce::int64) palette[i]) : juce::String ("none");
+}
+
+void drawNoColour (juce::Graphics& g, juce::Rectangle<float> area)
+{
+    g.setColour (juce::Colour (noColour));
+    g.fillEllipse (area);
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    const auto c = area.getCentre();
+    const float d = area.getWidth() * 0.27f;
+    g.drawLine (c.x - d, c.y + d, c.x + d, c.y - d, 1.8f);
+}
+
 juce::Colour colourFor (const Sample& s)
 {
-    if (s.color.isNotEmpty()) return juce::Colour ((juce::uint32) s.color.getHexValue64());
+    if (s.color.isNotEmpty()) return colourFromText (s.color);
     static const std::pair<const char*, juce::uint32> known[] = {
         { "bajo", 0xff8e3f8a }, { "bass", 0xff8e3f8a }, { "kick", 0xffb34a2c }, { "drum", 0xff3c7d1f }, { "drums", 0xff3c7d1f },
         { "voz", 0xff2f7a5c }, { "synth", 0xff3d5f9e }, { "snare", 0xff66449e }, { "guitarra", 0xff8a5a00 },
@@ -81,6 +112,34 @@ juce::Colour colourFor (const Sample& s)
     for (auto& k : known)
         if (key.equalsIgnoreCase (k.first)) return juce::Colour (k.second);
     return juce::Colour (palette[(juce::uint32) key.hashCode() % 9]);
+}
+
+// El color que mas se ve en una imagen, algo oscurecido para que se lea el texto blanco
+juce::String dominantColour (const juce::Image& image)
+{
+    if (! image.isValid()) return {};
+    const auto small = image.rescaled (32, 32);
+    float weight[12] = {}, red[12] = {}, green[12] = {}, blue[12] = {}, plain[3] = {};
+    int count = 0;
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x)
+        {
+            const auto c = small.getPixelAt (x, y);
+            if (c.getAlpha() < 128) continue;
+            ++count;
+            plain[0] += c.getFloatRed(); plain[1] += c.getFloatGreen(); plain[2] += c.getFloatBlue();
+            const float w = c.getSaturation() * c.getSaturation() * c.getBrightness();
+            const int i = juce::jlimit (0, 11, (int) (c.getHue() * 12.0f));
+            weight[i] += w;
+            red[i] += w * c.getFloatRed(); green[i] += w * c.getFloatGreen(); blue[i] += w * c.getFloatBlue();
+        }
+    if (count == 0) return {};
+    const int best = (int) (std::max_element (weight, weight + 12) - weight);
+    auto colour = weight[best] > (float) count * 0.02f
+                      ? juce::Colour::fromFloatRGBA (red[best] / weight[best], green[best] / weight[best], blue[best] / weight[best], 1.0f)
+                      : juce::Colour::fromFloatRGBA (plain[0] / (float) count, plain[1] / (float) count, plain[2] / (float) count, 1.0f);
+    if (colour.getPerceivedBrightness() > 0.55f) colour = colour.withMultipliedBrightness (0.55f / colour.getPerceivedBrightness());
+    return colour.toDisplayString (true);
 }
 
 // Barras repartidas por igual, con las alturas reales del audio
@@ -818,9 +877,10 @@ struct SettingsCard : juce::Component
 
     juce::StringArray entries() const
     {
-        juce::StringArray rows { "Colores", "Renombrado", "Atajos", "Restaurar" };
+        juce::StringArray rows { "Colores", "Nombres", "Atajos" };
         if (standalone) rows.add ("Audio");
-        rows.add ("Preset");
+        rows.add ("Restaurar");
+        rows.add ("Programa");
         return rows;
     }
     int wantedHeight() const { return rowsY + entries().size() * rowStep + 8; }
@@ -864,11 +924,6 @@ struct SettingsCard : juce::Component
         {
             g.setColour (rows[i] == "Restaurar" && ! canRestore ? muted.withAlpha (0.5f) : fg);
             g.drawText (rows[i], 16, rowsY + 2 + i * rowStep, getWidth() - 32, 40, juce::Justification::centredLeft);
-            if (rows[i] == "Preset")
-            {
-                g.setColour (muted);
-                g.drawText (tr8 ("\xe2\x80\xba"), 16, rowsY + 2 + i * rowStep, getWidth() - 32, 40, juce::Justification::centredRight);
-            }
         }
     }
     void mouseUp (const juce::MouseEvent& e) override
@@ -879,16 +934,29 @@ struct SettingsCard : juce::Component
         if (e.y < rowsY) return;
         const auto row = entries()[(e.y - rowsY) / rowStep];
         if (row == "Colores" && onColours) onColours();
-        else if (row == "Renombrado" && onRename) onRename();
+        else if (row == "Nombres" && onRename) onRename();
         else if (row == "Atajos" && onShortcuts) onShortcuts();
         else if (row == "Restaurar" && canRestore && onRestore) onRestore();
         else if (row == "Audio" && onAudio) onAudio();
-        else if (row == "Preset" && onPreset) onPreset();
+        else if (row == "Programa" && onPreset) onPreset();
     }
 };
 
+// 0-9 desde la fila de arriba o desde el teclado numerico; -1 si es otra tecla
+int digitOf (const juce::KeyPress& key)
+{
+    const int code = key.getKeyCode();
+    if (code >= '0' && code <= '9') return code - '0';
+    const int pad[] = { juce::KeyPress::numberPad0, juce::KeyPress::numberPad1, juce::KeyPress::numberPad2, juce::KeyPress::numberPad3,
+                        juce::KeyPress::numberPad4, juce::KeyPress::numberPad5, juce::KeyPress::numberPad6, juce::KeyPress::numberPad7,
+                        juce::KeyPress::numberPad8, juce::KeyPress::numberPad9 };
+    for (int n = 0; n <= 9; ++n)
+        if (code == pad[n]) return n;
+    return -1;
+}
+
 // ---------- colores por etiqueta y por nombre ----------
-struct ColourRule { bool byName = false; juce::String text, colour; };
+struct ColourRule { juce::String text, colour; bool name = true, tag = true; };
 
 struct ColourCard : juce::Component
 {
@@ -898,10 +966,9 @@ struct ColourCard : juce::Component
     int keys[9] = {};          // que numero (1-9) pone cada color; 0 = ninguno
     int waiting = -1;
     juce::TextEditor input;
-    Pill byTag { "Etiqueta" }, byName { "Nombre" }, pick { tr8 ("Elegir\xe2\x80\xa6") }, accept { "Guardar" }, done { "Cerrar" };
-    bool name = false;
+    Pill pick { tr8 ("Elegir\xe2\x80\xa6") }, accept { "Guardar" }, done { "Cerrar" };
     int chosen = 0, first = 0;
-    static constexpr int listY = 264, rowHigh = 30, shown = 7;
+    static constexpr int listY = 240, rowHigh = 30, shown = 8;
 
     ColourCard()
     {
@@ -910,10 +977,8 @@ struct ColourCard : juce::Component
         input.setJustification (juce::Justification::centredLeft);
         input.setIndents (12, 0);
         addAndMakeVisible (input);
-        for (auto* b : { &byTag, &byName, &pick, &accept, &done }) addAndMakeVisible (b);
+        for (auto* b : { &pick, &accept, &done }) addAndMakeVisible (b);
         for (auto* b : { &accept, &done }) { b->look (accent, juce::Colours::transparentBlack, juce::Colour (0xff0c1f1a)); b->bold = true; }
-        byTag.onClick = [this] { name = false; update(); };
-        byName.onClick = [this] { name = true; update(); };
         done.onClick = [this] { if (onClose) onClose(); };
         accept.onClick = [this] { store(); };
         input.onReturnKey = [this] { store(); };
@@ -931,40 +996,29 @@ struct ColourCard : juce::Component
                              });
         };
     }
-    void update()
-    {
-        byTag.look (! name ? juce::Colour (0xff173a33) : panel, ! name ? accent : edge, fg);
-        byName.look (name ? juce::Colour (0xff173a33) : panel, name ? accent : edge, fg);
-        pick.setVisible (! name);
-        input.setBounds (16, 170, getWidth() - 32 - (name ? 0 : 98), 34);
-        input.setTextToShowWhenEmpty (name ? tr8 ("Texto del nombre, ej: Conga") : juce::String ("Etiqueta, ej: Bajo"), muted);
-        input.repaint();
-        repaint();
-    }
     void store()
     {
         const auto text = input.getText().trim().removeCharacters ("\t");
         if (text.isEmpty()) return;
-        const ColourRule rule { name, text, juce::String::toHexString ((juce::int64) palette[chosen]) };
-        bool found = false;
-        for (auto& r : rules)
-            if (r.byName == name && r.text.equalsIgnoreCase (text)) { r = rule; found = true; }
-        if (! found) rules.insert (rules.begin(), rule);
+        // la misma palabra vale para el nombre y para la etiqueta
+        rules.erase (std::remove_if (rules.begin(), rules.end(), [&text] (const ColourRule& r) { return r.text.equalsIgnoreCase (text); }), rules.end());
+        rules.insert (rules.begin(), { text, colourText (chosen) });
         input.clear();
         first = 0;
         repaint();
         if (onStore) onStore();
     }
-    juce::Rectangle<int> swatch (int i) const { return { 16 + i * 38, 216, 30, 30 }; }
+    juce::Rectangle<int> nameChip (int i) const { return { getWidth() - 194, listY + (i - first) * rowHigh + 3, 86, 24 }; }
+    juce::Rectangle<int> tagChip (int i) const { return { getWidth() - 102, listY + (i - first) * rowHigh + 3, 86, 24 }; }
+    juce::Rectangle<int> swatch (int i) const { return { 16 + i * 38, 192, 30, 30 }; }
     juce::Rectangle<int> keyBox (int i) const { return { 16 + i * 38, 68, 30, 52 }; }
     void resized() override
     {
-        byTag.setBounds (16, 136, 100, 26);
-        byName.setBounds (122, 136, 100, 26);
-        pick.setBounds (getWidth() - 16 - 90, 170, 90, 34);
-        accept.setBounds (getWidth() - 16 - 90, 216, 90, 30);
+        input.setBounds (16, 144, getWidth() - 130, 34);
+        input.setTextToShowWhenEmpty ("Nombre o etiqueta, ej: Conga", muted);
+        pick.setBounds (getWidth() - 16 - 90, 144, 90, 34);
+        accept.setBounds (getWidth() - 16 - 62, 192, 62, 30);
         done.setBounds (getWidth() - 16 - 100, getHeight() - 48, 100, 34);
-        update();
     }
     void paint (juce::Graphics& g) override
     {
@@ -979,7 +1033,7 @@ struct ColourCard : juce::Component
         g.setColour (muted);
         g.setFont (font (12.0f));
         g.drawText (waiting >= 0 ? tr8 ("Pulsa un n\xc3\xbamero del 1 al 9 (Supr lo quita)")
-                                 : tr8 ("Teclas: clic en un color para darle un n\xc3\xbamero. El 0 quita el color."),
+                                 : tr8 ("Teclas: clic en un color para darle un n\xc3\xbamero. 0 = Sin color."),
                     16, 44, getWidth() - 32, 20, juce::Justification::centredLeft);
         for (int i = 0; i < 9; ++i)
         {
@@ -995,12 +1049,29 @@ struct ColourCard : juce::Component
             g.drawText (i == waiting ? juce::String ("?") : keys[i] > 0 ? juce::String (keys[i]) : tr8 ("\xe2\x80\x93"),
                         box.toNearestInt(), juce::Justification::centred);
         }
+        {
+            const auto area = keyBox (9);
+            drawNoColour (g, area.withHeight (30).toFloat().reduced (2.0f));
+            const auto box = area.withTrimmedTop (32).toFloat();
+            g.setColour (panel);
+            g.fillRoundedRectangle (box, 5.0f);
+            g.setColour (edge);
+            g.drawRoundedRectangle (box, 5.0f, 1.0f);
+            g.setColour (fg);
+            g.drawText ("0", box.toNearestInt(), juce::Justification::centred);
+            g.setColour (muted);
+            g.drawText ("Sin color", area.getRight() + 8, area.getY(), 60, 30, juce::Justification::centredLeft);
+        }
         g.setColour (line);
         g.fillRect (16, 128, getWidth() - 32, 1);
-        for (int i = 0; i < 9; ++i)
+        for (int i = 0; i < 10; ++i)
         {
-            g.setColour (juce::Colour (palette[i]));
-            g.fillEllipse (swatch (i).toFloat().reduced (2.0f));
+            if (i < 9)
+            {
+                g.setColour (juce::Colour (palette[i]));
+                g.fillEllipse (swatch (i).toFloat().reduced (2.0f));
+            }
+            else drawNoColour (g, swatch (i).toFloat().reduced (2.0f));
             if (i == chosen)
             {
                 g.setColour (juce::Colours::white);
@@ -1019,14 +1090,27 @@ struct ColourCard : juce::Component
         {
             const int y = listY + (i - first) * rowHigh;
             const auto& rule = rules[(size_t) i];
-            g.setColour (juce::Colour ((juce::uint32) rule.colour.getHexValue64()));
-            g.fillEllipse (18.0f, (float) y + 7.0f, 16.0f, 16.0f);
-            g.setColour (muted);
-            g.drawText (rule.byName ? "Nombre" : "Etiqueta", 44, y, 70, rowHigh, juce::Justification::centredLeft);
+            if (rule.colour == "none") drawNoColour (g, { 18.0f, (float) y + 7.0f, 16.0f, 16.0f });
+            else
+            {
+                g.setColour (colourFromText (rule.colour));
+                g.fillEllipse (18.0f, (float) y + 7.0f, 16.0f, 16.0f);
+            }
             g.setColour (fg);
-            g.drawText (rule.text, 118, y, getWidth() - 170, rowHigh, juce::Justification::centredLeft);
-            g.setColour (muted);
-            g.drawText (tr8 ("\xe2\x9c\x95"), getWidth() - 44, y, 28, rowHigh, juce::Justification::centred);
+            g.drawText (rule.text, 44, y, getWidth() - 244, rowHigh, juce::Justification::centredLeft);
+            auto chip = [&g] (juce::Rectangle<int> area, const char* label)
+            {
+                g.setColour (panel);
+                g.fillRoundedRectangle (area.toFloat(), 8.0f);
+                g.setColour (edge);
+                g.drawRoundedRectangle (area.toFloat(), 8.0f, 1.0f);
+                g.setColour (fg);
+                g.drawText (label, area.withTrimmedLeft (8), juce::Justification::centredLeft);
+                g.setColour (muted);
+                g.drawText (tr8 ("\xe2\x9c\x95"), area.removeFromRight (22), juce::Justification::centred);
+            };
+            if (rule.name) chip (nameChip (i), "Nombre");
+            if (rule.tag) chip (tagChip (i), "Etiqueta");
         }
         if ((int) rules.size() > shown)
         {
@@ -1046,10 +1130,8 @@ struct ColourCard : juce::Component
             if (key == juce::KeyPress::escapeKey && onClose) onClose();
             return true;
         }
-        const int code = key.getKeyCode();
-        int number = code >= '1' && code <= '9' ? code - '0' : 0;
-        for (int n = 1; n <= 9; ++n)
-            if (code == juce::KeyPress::numberPad0 + n) number = n;
+        const int code = key.getKeyCode(), digit = digitOf (key);
+        const int number = digit > 0 ? digit : 0;
         const bool remove = code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey;
         if (number > 0 || remove)
         {
@@ -1069,26 +1151,30 @@ struct ColourCard : juce::Component
         for (int i = 0; i < 9; ++i)
             if (keyBox (i).contains (e.getPosition())) { waiting = i; grabKeyboardFocus(); repaint(); return; }
         repaint();
-        for (int i = 0; i < 9; ++i)
+        for (int i = 0; i < 10; ++i)
             if (swatch (i).contains (e.getPosition())) { chosen = i; repaint(); return; }
         if (e.y < listY || e.y >= listY + shown * rowHigh) return;
         const int i = first + (e.y - listY) / rowHigh;
         if (i >= (int) rules.size()) return;
-        if (e.x >= getWidth() - 44)
+        auto& rule = rules[(size_t) i];
+        const bool offName = rule.name && nameChip (i).withTrimmedLeft (60).contains (e.getPosition());
+        const bool offTag = rule.tag && tagChip (i).withTrimmedLeft (60).contains (e.getPosition());
+        if (offName || offTag)
         {
-            rules.erase (rules.begin() + i);
+            if (offName) rule.name = false;
+            if (offTag) rule.tag = false;
+            if (! rule.name && ! rule.tag) rules.erase (rules.begin() + i);
             first = juce::jlimit (0, juce::jmax (0, (int) rules.size() - shown), first);
             repaint();
             if (onStore) onStore();
             return;
         }
         // clic en una regla: se carga arriba para cambiarla
-        const auto rule = rules[(size_t) i];
-        name = rule.byName;
+        chosen = 9;
         for (int c = 0; c < 9; ++c)
-            if (rule.colour == juce::String::toHexString ((juce::int64) palette[c])) chosen = c;
-        update();
+            if (rule.colour == colourText (c)) chosen = c;
         input.setText (rule.text);
+        repaint();
     }
 };
 
@@ -1121,7 +1207,12 @@ struct Shortcut
     static Shortcut of (const juce::KeyPress& key)
     {
         const int wanted = juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier | juce::ModifierKeys::altModifier;
-        return { (int) juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) key.getKeyCode()), key.getModifiers().getRawFlags() & wanted };
+        // Solo se pasan a mayuscula las letras: en Windows, hacerlo con el teclado numerico o las F lo convertia en una letra
+        int code = key.getKeyCode();
+        const int digit = digitOf (key);
+        if (digit >= 0) code = '0' + digit;
+        else if (code < 256) code = (int) juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) code);
+        return { code, key.getModifiers().getRawFlags() & wanted };
     }
     bool operator== (const Shortcut& o) const { return code == o.code && mods == o.mods; }
     juce::String text() const
@@ -1139,8 +1230,9 @@ struct Shortcut
 
 struct ShortcutCard : juce::Component
 {
-    Shortcut keys[numActions];
-    int waiting = -1;
+    static constexpr int most = 3, chipsX = 224, chipStep = 92;
+    std::vector<Shortcut> keys[numActions];
+    int waiting = -1, slot = 0;
     std::function<void()> onStore, onClose;
     Pill reset { "Restaurar" }, done { "Cerrar" };
 
@@ -1153,13 +1245,24 @@ struct ShortcutCard : juce::Component
         done.onClick = [this] { if (onClose) onClose(); };
         reset.onClick = [this]
         {
-            for (int i = 0; i < numActions; ++i) keys[i] = { actions[i].code, actions[i].mods };
+            for (int i = 0; i < numActions; ++i)
+            {
+                keys[i].clear();
+                if (actions[i].code != 0) keys[i].push_back ({ actions[i].code, actions[i].mods });
+            }
             waiting = -1;
             if (onStore) onStore();
             repaint();
         };
     }
     juce::Rectangle<int> row (int i) const { return { 16, 50 + i * 27, getWidth() - 32, 26 }; }
+    juce::Rectangle<int> chip (int i, int k) const { return { 16 + chipsX + k * chipStep, row (i).getY() + 2, 88, 22 }; }
+    // el "+" para agregar otra tecla a la accion
+    juce::Rectangle<int> plus (int i) const
+    {
+        const int n = (int) keys[i].size();
+        return n == 0 ? chip (i, 0) : chip (i, n).withWidth (26);
+    }
     void resized() override
     {
         done.setBounds (getWidth() - 16 - 100, getHeight() - 48, 100, 34);
@@ -1177,29 +1280,60 @@ struct ShortcutCard : juce::Component
         g.drawText ("Atajos", 16, 14, 100, 24, juce::Justification::centredLeft);
         g.setColour (muted);
         g.setFont (font (12.0f));
-        g.drawText ("Clic en una tecla para cambiarla. Supr la quita.", 100, 14, getWidth() - 116, 24, juce::Justification::centredRight);
+        g.drawText (tr8 ("+ agrega una tecla. \xe2\x9c\x95 la quita."), 100, 14, getWidth() - 116, 24, juce::Justification::centredRight);
         g.setFont (font (13.0f));
+        auto box = [&g] (juce::Rectangle<int> area, bool active)
+        {
+            g.setColour (panel);
+            g.fillRoundedRectangle (area.toFloat(), 6.0f);
+            g.setColour (active ? accent : edge);
+            g.drawRoundedRectangle (area.toFloat(), 6.0f, 1.0f);
+        };
         for (int i = 0; i < numActions; ++i)
         {
-            const auto area = row (i);
             g.setColour (fg);
-            g.drawText (tr8 (actions[i].title), area.withTrimmedRight (124), juce::Justification::centredLeft);
-            const auto box = area.withLeft (area.getRight() - 120).reduced (0, 2).toFloat();
-            g.setColour (panel);
-            g.fillRoundedRectangle (box, 6.0f);
-            g.setColour (i == waiting ? accent : edge);
-            g.drawRoundedRectangle (box, 6.0f, 1.0f);
-            const auto text = keys[i].text();
-            g.setColour (i == waiting ? accent : text.isEmpty() ? muted : fg);
-            g.drawText (i == waiting ? tr8 ("Pulsa una tecla\xe2\x80\xa6") : text.isEmpty() ? juce::String ("Sin tecla") : text,
-                        box.toNearestInt(), juce::Justification::centred);
+            g.drawText (tr8 (actions[i].title), row (i).withWidth (chipsX - 6), juce::Justification::centredLeft);
+            const int n = (int) keys[i].size();
+            for (int k = 0; k < n; ++k)
+            {
+                auto area = chip (i, k);
+                const bool active = i == waiting && k == slot;
+                box (area, active);
+                g.setColour (muted);
+                g.drawText (tr8 ("\xe2\x9c\x95"), area.removeFromRight (20), juce::Justification::centred);
+                g.setColour (active ? accent : fg);
+                g.drawFittedText (active ? tr8 ("Pulsa\xe2\x80\xa6") : keys[i][(size_t) k].text(), area.withTrimmedLeft (4),
+                                  juce::Justification::centred, 1, 0.7f);
+            }
+            if (n >= most) continue;
+            const bool active = i == waiting && slot == n;
+            box (plus (i), active);
+            g.setColour (active ? accent : muted);
+            g.drawText (active ? tr8 (n == 0 ? "Pulsa una tecla\xe2\x80\xa6" : "\xe2\x80\xa6") : juce::String (n == 0 ? "Sin tecla  +" : "+"),
+                        plus (i), juce::Justification::centred);
         }
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
         waiting = -1;
         for (int i = 0; i < numActions; ++i)
-            if (row (i).contains (e.getPosition())) waiting = i;
+        {
+            const int n = (int) keys[i].size();
+            for (int k = 0; k < n; ++k)
+            {
+                if (! chip (i, k).contains (e.getPosition())) continue;
+                if (e.x >= chip (i, k).getRight() - 20)
+                {
+                    keys[i].erase (keys[i].begin() + k);
+                    if (onStore) onStore();
+                }
+                else { waiting = i; slot = k; }
+                repaint();
+                grabKeyboardFocus();
+                return;
+            }
+            if (n < most && plus (i).contains (e.getPosition())) { waiting = i; slot = n; }
+        }
         grabKeyboardFocus();
         repaint();
     }
@@ -1217,12 +1351,22 @@ struct ShortcutCard : juce::Component
             return true;
         if (code != juce::KeyPress::escapeKey)
         {
-            const bool remove = code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey;
-            const auto wanted = remove ? Shortcut() : Shortcut::of (key);
-            if (! remove)
-                for (auto& k : keys)
-                    if (k == wanted) k = {};   // una tecla solo hace una cosa
-            keys[waiting] = wanted;
+            auto& mine = keys[waiting];
+            if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
+            {
+                if (slot < (int) mine.size()) mine.erase (mine.begin() + slot);
+            }
+            else
+            {
+                const auto wanted = Shortcut::of (key);
+                if (std::find (mine.begin(), mine.end(), wanted) == mine.end())
+                {
+                    for (auto& list : keys)   // una tecla solo hace una cosa
+                        list.erase (std::remove (list.begin(), list.end(), wanted), list.end());
+                    if (slot < (int) mine.size()) mine[(size_t) slot] = wanted;
+                    else mine.push_back (wanted);
+                }
+            }
             if (onStore) onStore();
         }
         waiting = -1;
@@ -1307,7 +1451,7 @@ struct ColourRow : juce::PopupMenu::CustomComponent
 {
     std::function<void (juce::String)> onPick;
     ColourRow() : juce::PopupMenu::CustomComponent (false) {}
-    void getIdealSize (int& width, int& height) override { width = 10 * 28 + 24; height = 58; }
+    void getIdealSize (int& width, int& height) override { width = 11 * 28 + 24; height = 58; }
     juce::Rectangle<int> swatch (int i) const { return { 12 + i * 28, 27, 24, 24 }; }
     void paint (juce::Graphics& g) override
     {
@@ -1319,17 +1463,18 @@ struct ColourRow : juce::PopupMenu::CustomComponent
             g.setColour (juce::Colour (palette[i]));
             g.fillEllipse (swatch (i).toFloat().reduced (1.0f));
         }
-        const auto a = swatch (9).toFloat().reduced (2.0f);
+        drawNoColour (g, swatch (9).toFloat().reduced (1.0f));
+        const auto a = swatch (10).toFloat().reduced (2.0f);
         g.setColour (muted);
         g.drawEllipse (a, 1.5f);
-        g.drawText ("A", swatch (9), juce::Justification::centred);
+        g.drawText ("A", swatch (10), juce::Justification::centred);
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        for (int i = 0; i < 10; ++i)
+        for (int i = 0; i < 11; ++i)
             if (swatch (i).contains (e.getPosition()))
             {
-                if (onPick) onPick (i < 9 ? juce::String::toHexString ((juce::int64) palette[i]) : juce::String());
+                if (onPick) onPick (i < 10 ? colourText (i) : juce::String());
                 triggerMenuItem();
                 return;
             }
@@ -1841,7 +1986,7 @@ struct RenameCard : juce::Component
         g.setColour (fg);
         g.setFont (font (15.0f, true));
         const int count = (int) targets.size();
-        g.drawText (count == 0 ? juce::String ("Renombrado")
+        g.drawText (count == 0 ? juce::String ("Nombres")
                                : "Renombrar " + juce::String (count) + (count == 1 ? " sonido" : " sonidos"),
                     20, 16, mainWidth - 40, 24, juce::Justification::centredLeft);
         drawCheckbox (g, { 20.0f, (float) numberY, 22.0f, 22.0f }, numbered);
@@ -2610,7 +2755,13 @@ public:
         for (auto& line : stored ("colorRules"))
         {
             const auto parts = juce::StringArray::fromTokens (line, "\t", "");
-            if (parts.size() == 3) rules.push_back ({ parts[0] == "name", parts[1], parts[2] });
+            if (parts.size() != 3) continue;
+            const bool byName = parts[0] == "name";
+            ColourRule* same = nullptr;
+            for (auto& r : rules)
+                if (r.text.equalsIgnoreCase (parts[1]) && r.colour == parts[2]) same = &r;
+            if (same == nullptr) rules.push_back ({ parts[1], parts[2], byName, ! byName });
+            else (byName ? same->name : same->tag) = true;
         }
     }
 
@@ -2618,11 +2769,11 @@ public:
     juce::String ruleFor (const juce::String& tag, const juce::String& name) const
     {
         for (auto& r : rules)
-            if (! r.byName && tag.equalsIgnoreCase (r.text)) return r.colour;
+            if (r.tag && tag.equalsIgnoreCase (r.text)) return r.colour;
         juce::String result;
         int best = 0;
         for (auto& r : rules)
-            if (r.byName && r.text.length() > best && name.containsIgnoreCase (r.text)) { result = r.colour; best = r.text.length(); }
+            if (r.name && r.text.length() > best && name.containsIgnoreCase (r.text)) { result = r.colour; best = r.text.length(); }
         return result;
     }
 
@@ -2639,7 +2790,11 @@ public:
         colourCard->onStore = [this]
         {
             juce::StringArray lines;
-            for (auto& r : colourCard->rules) lines.add (juce::String (r.byName ? "name" : "tag") + "\t" + r.text + "\t" + r.colour);
+            for (auto& r : colourCard->rules)
+            {
+                if (r.name) lines.add ("name\t" + r.text + "\t" + r.colour);
+                if (r.tag) lines.add ("tag\t" + r.text + "\t" + r.colour);
+            }
             proc.library.setSetting ("colorRules", toVar (lines));
             juce::StringArray numbers;
             for (int k : colourCard->keys) numbers.add (juce::String (k));
@@ -2661,20 +2816,17 @@ public:
         return saved.size() == 9 ? saved[swatch].getIntValue() : swatch + 1;
     }
 
-    // El numero pone su color en los seleccionados (o lo quita si ya lo tienen todos); el 0 lo quita
+    // El numero pone su color en los seleccionados (o lo deshace si ya lo tienen todos); el 0 es "sin color"
     bool colourByNumber (const juce::KeyPress& key)
     {
         if (key.getModifiers().isAnyModifierKeyDown()) return false;
-        const int code = key.getKeyCode();
-        int number = code >= '0' && code <= '9' ? code - '0' : -1;
-        for (int n = 0; n <= 9; ++n)
-            if (code == juce::KeyPress::numberPad0 + n) number = n;
+        const int number = digitOf (key);
         if (number < 0) return false;
 
-        juce::String colourName;
+        juce::String colourName = number == 0 ? "none" : "";
         for (int i = 0; i < 9 && number > 0; ++i)
-            if (colourKey (i) == number) colourName = juce::String::toHexString ((juce::int64) palette[i]);
-        if (number > 0 && colourName.isEmpty()) return false;
+            if (colourKey (i) == number) colourName = colourText (i);
+        if (colourName.isEmpty()) return false;
 
         const auto paths = current();
         if (paths.isEmpty()) return true;
@@ -2682,7 +2834,7 @@ public:
         for (auto& s : all)
             if (paths.contains (s.file.getFullPathName())) every = every && s.color.equalsIgnoreCase (colourName);
         lastColoured.clear();
-        setFieldLater (paths, "color", number == 0 || every ? juce::String() : colourName);
+        setFieldLater (paths, "color", every ? juce::String() : colourName);
         return true;
     }
 
@@ -3148,12 +3300,18 @@ public:
         const auto saved = proc.library.getSetting ("shortcuts", {});
         for (int i = 0; i < numActions; ++i)
         {
-            shortcuts[i] = { actions[i].code, actions[i].mods };
+            shortcuts[i].clear();
+            if (actions[i].code != 0) shortcuts[i].push_back ({ actions[i].code, actions[i].mods });
             const juce::Identifier id (actions[i].id);
             if (saved.hasProperty (id))
             {
-                const auto text = saved[id].toString();
-                shortcuts[i] = { text.fromFirstOccurrenceOf (":", false, false).getIntValue(), text.getIntValue() };
+                // "modificadores:tecla,modificadores:tecla"
+                shortcuts[i].clear();
+                for (auto& text : juce::StringArray::fromTokens (saved[id].toString(), ",", ""))
+                {
+                    const Shortcut one { text.fromFirstOccurrenceOf (":", false, false).getIntValue(), text.getIntValue() };
+                    if (one.code != 0) shortcuts[i].push_back (one);
+                }
             }
         }
     }
@@ -3161,7 +3319,7 @@ public:
     juce::String shortcutText (const char* id) const
     {
         for (int i = 0; i < numActions; ++i)
-            if (juce::String (actions[i].id) == id) return shortcuts[i].text();
+            if (juce::String (actions[i].id) == id) return shortcuts[i].empty() ? juce::String() : shortcuts[i].front().text();
         return {};
     }
 
@@ -3262,7 +3420,7 @@ public:
         }
         const auto pressed = Shortcut::of (key);
         for (int i = 0; i < numActions; ++i)
-            if (shortcuts[i].code != 0 && shortcuts[i] == pressed) { run (actions[i].id); return true; }
+            if (std::find (shortcuts[i].begin(), shortcuts[i].end(), pressed) != shortcuts[i].end()) { run (actions[i].id); return true; }
         if (colourByNumber (key)) return true;
         if (pressed == Shortcut { 'Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier })
         {
@@ -3295,12 +3453,14 @@ public:
             for (int i = 0; i < numActions; ++i)
             {
                 shortcuts[i] = shortcutCard->keys[i];
-                object->setProperty (actions[i].id, juce::String (shortcuts[i].mods) + ":" + juce::String (shortcuts[i].code));
+                juce::StringArray list;
+                for (auto& one : shortcuts[i]) list.add (juce::String (one.mods) + ":" + juce::String (one.code));
+                object->setProperty (actions[i].id, list.joinIntoString (","));
             }
             proc.library.setSetting ("shortcuts", juce::var (object));
         };
         shortcutCard->onClose = [this] { closeMenus(); };
-        shortcutCard->setSize (440, 50 + numActions * 27 + 62);
+        shortcutCard->setSize (540, 50 + numActions * 27 + 62);
         shortcutCard->setCentrePosition (getLocalBounds().getCentre());
         openOverlay (*shortcutCard);
         shortcutCard->grabKeyboardFocus();
@@ -3466,7 +3626,15 @@ private:
         std::stable_sort (ordered.begin(), ordered.end(), [] (const juce::String& a, const juce::String& b)
                           { return juce::File (a).getFileName().compareNatural (juce::File (b).getFileName()) < 0; });
         juce::NamedValueSet extra;
-        if (! ruleFor ({}, base).isEmpty()) extra.set ("color", juce::String());
+        // El color de la palabra recien escrita gana aunque la etiqueta tenga otro
+        const auto named = ruleFor ({}, base);
+        if (named.isNotEmpty())
+        {
+            bool tagged = false;
+            for (auto& s : all)
+                if (paths.contains (s.file.getFullPathName()) && ruleFor (s.tag, {}).isNotEmpty()) tagged = true;
+            extra.set ("color", tagged ? named : juce::String());
+        }
 
         std::vector<Library::FileMove> moves;
         std::vector<Library::Change> same;
@@ -3517,15 +3685,11 @@ private:
         resized();
     }
 
-    // Las diez del boceto, despues las etiquetas de tus sonidos y al final tus busquedas guardadas
+    // Las diez fijas y despues tus busquedas guardadas
     void rebuildChips()
     {
-        juce::StringArray names, tags;
+        juce::StringArray names;
         for (auto* n : chipNames) names.add (tr8 (n));
-        for (auto& s : all)
-            if (s.tag.isNotEmpty() && ! names.contains (s.tag, true)) tags.addIfNotAlreadyThere (s.tag, true);
-        tags.sort (true);
-        names.addArray (tags);
         for (auto& q : searches) names.addIfNotAlreadyThere (q, true);
         for (auto& h : stored ("hiddenTags")) names.removeString (h, true);
         if (chipFilter.isNotEmpty() && ! names.contains (chipFilter)) chipFilter.clear();
@@ -3579,10 +3743,7 @@ private:
                 list.removeString (name, true);
                 settings.set ("searches", toVar (list));
             }
-            bool alsoTag = ! safe->searches.contains (name, true);
-            for (auto* n : chipNames) alsoTag = alsoTag || name.equalsIgnoreCase (tr8 (n));
-            for (auto& s : safe->all) alsoTag = alsoTag || s.tag.equalsIgnoreCase (name);
-            if (alsoTag)
+            if (chipIndex (name) >= 0)
             {
                 auto hidden = safe->stored ("hiddenTags");
                 hidden.addIfNotAlreadyThere (name, true);
@@ -3604,10 +3765,7 @@ private:
             hidden.removeString (q, true);
             proc.library.setSetting ("hiddenTags", toVar (hidden));
         }
-        bool exists = searches.contains (q, true);
-        for (auto* n : chipNames) exists = exists || q.equalsIgnoreCase (tr8 (n));
-        for (auto& s : all) exists = exists || s.tag.equalsIgnoreCase (q);
-        if (! exists) searches.add (q);
+        if (! searches.contains (q, true) && chipIndex (q) < 0) searches.add (q);
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this), q, select]
         {
             if (safe == nullptr) return;
@@ -3797,7 +3955,7 @@ private:
         if (q.isNotEmpty() && ! (s.name + " " + s.author + " " + s.tag + " " + s.comment).containsIgnoreCase (q)) return false;
         if (chipFilter.isNotEmpty())
         {
-            const bool saved = searches.contains (chipFilter, true);
+            const bool saved = searches.contains (chipFilter, true) && chipIndex (chipFilter) < 0;
             const bool found = saved ? (s.name + " " + s.author + " " + s.tag + " " + s.comment).containsIgnoreCase (chipFilter)
                                      : matchesChip (s, chipFilter);
             if (! found) return false;
@@ -3817,6 +3975,24 @@ private:
             return s.key.equalsIgnoreCase (keyFilter);
         const auto rest = s.key.substring (keyFilter.length());
         return s.key.substring (0, keyFilter.length()).equalsIgnoreCase (keyFilter) && ! rest.startsWithChar ('#') && ! rest.startsWithChar ('b');
+    }
+
+    // El color programado del sonido principal; si no tiene, el de la imagen del pack; si no, el suyo automatico
+    juce::String packColour (const std::vector<const Sample*>& items)
+    {
+        const auto& main = *items.front();
+        if (main.color.isNotEmpty()) return main.color;
+        for (auto* s : items)
+        {
+            if (s->image.isEmpty() && ! s->art.isValid()) continue;
+            const auto key = s->image.isNotEmpty() ? s->image : s->file.getFullPathName();
+            auto found = imageColours.find (key);
+            if (found == imageColours.end())
+                found = imageColours.emplace (key, dominantColour (s->image.isNotEmpty() ? juce::ImageFileFormat::loadFrom (juce::File (s->image))
+                                                                                         : s->art)).first;
+            if (found->second.isNotEmpty()) return found->second;
+        }
+        return colourFor (main).toDisplayString (true);
     }
 
     void refresh()
@@ -3845,6 +4021,7 @@ private:
             for (auto* item : items) first.members.add (item->file.getFullPathName());
             first.open = first.pack && openPacks.contains (key);
             first.packKey = key;
+            if (first.pack) first.s.color = packColour (items);
             rows.push_back (first);
             if (first.open)
                 for (size_t i = 1; i < items.size(); ++i)
@@ -3852,6 +4029,7 @@ private:
                     Row child;
                     child.s = *items[i];
                     child.child = true;
+                    if (child.s.color.isEmpty()) child.s.color = first.s.color;
                     rows.push_back (child);
                 }
         }
@@ -4099,7 +4277,8 @@ private:
     std::vector<ColourRule> rules;
     std::map<juce::String, juce::String> followed;   // ruta antigua -> nueva
     bool showChips = true, showPlayer = true;
-    Shortcut shortcuts[numActions];
+    std::vector<Shortcut> shortcuts[numActions];
+    std::map<juce::String, juce::String> imageColours;
     juce::StringArray marked, lastColoured;
     TabListener menuKeys;
     int pressedRow = -1;

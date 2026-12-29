@@ -9,7 +9,7 @@
 - Arrastra carpetas o audios a la ventana, o usa "+ Agregar".
 - Arrastra la onda o el nombre hacia tu DAW o al Explorador.
 - Doble clic en un dato para editarlo. Clic derecho en la barra de columnas para mostrar u ocultar.
-- Clic derecho en "Sample Manager": Ajustes (packs, color, Colores, Renombrado, Atajos, Restaurar, Audio, Preset).
+- Clic derecho en "Sample Manager": Ajustes (packs, color, Colores, Nombres, Atajos, Audio, Restaurar, Programa).
 - Flechas del teclado: recorrer y escuchar. Ctrl y Shift + clic: seleccionar varios.
 - Arrastra sonidos sobre una carpeta para **mover el archivo original**.
 - Clic derecho en uno o varios sonidos: abrir ubicacion, renombrar, elegir color.
@@ -17,15 +17,18 @@
 - TAB / Shift+TAB: la misma edicion en el sonido siguiente / anterior.
 - Con varios seleccionados, un clic en un dato lo cambia en todos.
 - Clic derecho en una etiqueta de arriba: aparece la X para quitarla.
-- Renombrado: un clic en "+ Nombre", "+ BPM"... lo pone; otro clic lo quita. Clic derecho: X para quitar la opcion.
+- Nombres: un clic en "+ Nombre", "+ BPM"... lo pone; otro clic lo quita. Clic derecho: X para quitar la opcion.
   El boton "+" la recupera o crea una tuya.
-- Ajustes > Renombrado: editar opciones y patrones, mayusculas, separador, cifras, buscar y reemplazar.
+- Ajustes > Nombres: editar opciones y patrones, mayusculas, separador, cifras, buscar y reemplazar.
 - Teclas: A abre la ubicacion, R renombra, M metadatos, C carpetas. Todas se cambian en Ajustes > Atajos.
 - BPM y Nota: "Agregar..." al final del menu para poner los tuyos (128, 150-180, F#m).
 - Escribir un Nombre cambia tambien el nombre del archivo original (Ctrl+Z vuelve atras).
 - TAB: al soltarlo pasa al sonido siguiente. Con TAB pulsado, flecha derecha/izquierda pasa a otro dato.
-- Numeros 1-9: ponen o quitan su color en los seleccionados; 0 quita el color. Se eligen en Ajustes > Colores.
-- Ajustes > Colores: un color fijo para una etiqueta o para un texto del nombre.
+- Numeros 1-9: ponen o quitan su color en los seleccionados; 0 es "Sin color". Funcionan la fila de arriba y el teclado numerico (con Bloq Num). Se eligen en Ajustes > Colores.
+- Ajustes > Colores: un color fijo para una palabra; vale para el Nombre y la Etiqueta (cada uno se quita con su X).
+- Ajustes > Atajos: hasta 3 teclas por accion ("+" agrega, X quita).
+- Un pack sigue el color de su sonido principal o, si no tiene uno elegido, el de su imagen.
+- Busquedas fijas: Kick, Snare, Timbal, Conga, Bongo, Bass, Guitar, Piano, Synth, Vocal.
 - Columnas: arrastra un titulo para moverlo, su borde para el ancho; doble clic vuelve a lo normal.
 - B oculta las busquedas y Similares; P oculta el reproductor.
 
