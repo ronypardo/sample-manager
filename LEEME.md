@@ -9,7 +9,7 @@
 - Arrastra carpetas o audios a la ventana, o usa "+ Agregar".
 - Arrastra la onda o el nombre hacia tu DAW o al Explorador.
 - Doble clic en un dato para editarlo. Clic derecho en la barra de columnas para mostrar u ocultar.
-- "Sample Manager ▾": packs y color de cabecera.
+- Clic derecho en "Sample Manager": Ajustes (packs, color, Renombrado, Atajos, escribir datos en los archivos).
 - Flechas del teclado: recorrer y escuchar. Ctrl y Shift + clic: seleccionar varios.
 - Arrastra sonidos sobre una carpeta para **mover el archivo original**.
 - Clic derecho en uno o varios sonidos: abrir ubicacion, renombrar, elegir color.
@@ -17,11 +17,20 @@
 - TAB / Shift+TAB: la misma edicion en el sonido siguiente / anterior.
 - Con varios seleccionados, un clic en un dato lo cambia en todos.
 - Clic derecho en una etiqueta de arriba: aparece la X para quitarla.
-- Renombrado: patrones guardados, usados antes, numeracion y datos como {nombre} o {nota}.
+- Renombrado: un clic en "+ Nombre", "+ BPM"... lo pone; otro clic lo quita. Clic derecho: X para quitar la opcion.
+  El boton "+" la recupera o crea una tuya.
+- Ajustes > Renombrado: editar opciones y patrones, mayusculas, separador, cifras, buscar y reemplazar.
+- Teclas: A abre la ubicacion, R renombra, M metadatos, C carpetas. Todas se cambian en Ajustes > Atajos.
+- BPM y Nota: "Agregar..." al final del menu para poner los tuyos (128, 150-180, F#m).
+
+## Metadatos en los archivos
+- Lo que edites (Nombre, Autor, BPM, Nota, Tipo, Comentario, Etiqueta y color) se escribe como ID3v2 dentro
+  de los MP3, WAV y AIFF. Mp3tag lee los campos normales; Tipo y color van como TYPE y SM_COLOR.
+- "Escribir datos en los archivos" guarda lo que ya tenias antes de esta version (los seleccionados, o todos).
 
 ## Limites de la version 1.0
-- Las ediciones, favoritos e imagenes se guardan en la base del programa; no se escriben etiquetas ID3 en los
-  archivos. Si mueves o renombras desde el programa se conservan; si lo haces desde Windows, se pierden.
+- En FLAC y OGG los datos se guardan solo en el programa: si mueves esos archivos desde Windows se pierden.
+- Favoritos e imagenes se guardan solo en el programa.
 - BPM y Nota se leen de las etiquetas o del nombre del archivo; no se detectan escuchando el audio.
 - "Sonidos similares" es una comparacion sencilla (forma, duracion y brillo).
 - Formatos: WAV, MP3, AIFF, FLAC y OGG.

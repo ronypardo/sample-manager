@@ -43,7 +43,10 @@ int terminatorEnd (const juce::uint8* d, int n, int from, int encoding)
     return n;
 }
 
-void parseId3 (const juce::MemoryBlock& block, Sample& s)
+// Lo que solo se usa al leer: el titulo cuenta como nombre si lo escribio este programa
+struct Extra { juce::String title; bool ownTitle = false; };
+
+void parseId3 (const juce::MemoryBlock& block, Sample& s, Extra& extra)
 {
     auto* p = static_cast<const juce::uint8*> (block.getData());
     const int total = (int) block.getSize();
@@ -63,7 +66,17 @@ void parseId3 (const juce::MemoryBlock& block, Sample& s)
         if (size <= 0 || size > end - pos - 10) break;
         const int enc = d[0];
 
-        if (id == "TPE1") s.author = id3Text (d + 1, size - 1, enc);
+        if (id == "TIT2") extra.title = id3Text (d + 1, size - 1, enc);
+        else if (id == "TXXX" && size > 1)
+        {
+            const int start = terminatorEnd (d, size, 1, enc);
+            const auto what = id3Text (d + 1, start - 1, enc);
+            const auto value = id3Text (d + start, size - start, enc);
+            if (what.equalsIgnoreCase ("TYPE")) s.type = value;
+            else if (what.equalsIgnoreCase ("SM_COLOR")) s.color = value;
+            else if (what.equalsIgnoreCase ("SM_NAME")) extra.ownTitle = true;
+        }
+        else if (id == "TPE1") s.author = id3Text (d + 1, size - 1, enc);
         else if (id == "TBPM") s.bpm = id3Text (d + 1, size - 1, enc);
         else if (id == "TKEY") s.key = id3Text (d + 1, size - 1, enc);
         else if (id == "TCON") s.tag = id3Text (d + 1, size - 1, enc);
@@ -82,7 +95,7 @@ void parseId3 (const juce::MemoryBlock& block, Sample& s)
     }
 }
 
-void readTags (const juce::File& f, Sample& s)
+void readTags (const juce::File& f, Sample& s, Extra& extra)
 {
     juce::FileInputStream in (f);
     if (! in.openedOk()) return;
@@ -93,7 +106,7 @@ void readTags (const juce::File& f, Sample& s)
         juce::MemoryBlock mb;
         in.setPosition (at);
         in.readIntoMemoryBlock (mb, (int) juce::jlimit ((juce::int64) 0, (juce::int64) 16000000, size));
-        parseId3 (mb, s);
+        parseId3 (mb, s, extra);
     };
     if (memcmp (head, "ID3", 3) == 0) { readBlock (0, 16000000); return; }
 
@@ -109,6 +122,295 @@ void readTags (const juce::File& f, Sample& s)
         if (memcmp (id, "id3 ", 4) == 0 || memcmp (id, "ID3 ", 4) == 0) { readBlock (pos + 8, size); return; }
         pos += 8 + size + (size & 1);
     }
+}
+
+// ---------- Escritura de ID3v2 ----------
+using Frames = std::map<juce::String, juce::String>;
+
+struct Frame { juce::String id; juce::uint8 flags[2] = { 0, 0 }; juce::MemoryBlock data; };
+
+int synchsafeAt (const juce::uint8* q) { return ((q[0] & 127) << 21) | ((q[1] & 127) << 14) | ((q[2] & 127) << 7) | (q[3] & 127); }
+
+void putSize (juce::MemoryOutputStream& out, int size, bool synchsafe)
+{
+    if (synchsafe) for (int shift : { 21, 14, 7, 0 }) out.writeByte ((char) ((size >> shift) & 127));
+    else out.writeIntBigEndian (size);
+}
+
+bool isAscii (const juce::String& s)
+{
+    for (auto p = s.getCharPointer(); ! p.isEmpty();)
+        if (p.getAndAdvance() > 126) return false;
+    return true;
+}
+
+// Texto en ISO-8859-1 si es simple, y en UTF-16 si lleva tildes o enes
+void putText (juce::MemoryOutputStream& out, const juce::String& s, bool wide, bool terminate)
+{
+    if (! wide)
+    {
+        out.write (s.toRawUTF8(), s.getNumBytesAsUTF8());
+        if (terminate) out.writeByte (0);
+        return;
+    }
+    out.writeByte ((char) 0xff);
+    out.writeByte ((char) 0xfe);
+    for (auto p = s.toUTF16(); *p.getAddress() != 0;)
+    {
+        auto* unit = p.getAddress();
+        out.writeShort ((short) *unit);
+        p = juce::CharPointer_UTF16 (unit + 1);
+    }
+    if (terminate) out.writeShort (0);
+}
+
+juce::MemoryBlock makeBody (const juce::String& key, const juce::String& value)
+{
+    const bool wide = ! isAscii (value);
+    juce::MemoryOutputStream out;
+    out.writeByte (wide ? 1 : 0);
+    if (key == "COMM") { out.write ("eng", 3); putText (out, {}, wide, true); }
+    else if (key.startsWith ("TXXX:")) putText (out, key.substring (5), wide, true);
+    putText (out, value, wide, false);
+    return out.getMemoryBlock();
+}
+
+// El nombre interno de una trama: "TPE1", "COMM" (sin descripcion) o "TXXX:TYPE"
+juce::String keyOf (const Frame& f, juce::String* value = nullptr)
+{
+    auto* d = static_cast<const juce::uint8*> (f.data.getData());
+    const int size = (int) f.data.getSize();
+    if (size < 1) return f.id;
+    const int enc = d[0];
+    if (f.id == "COMM")
+    {
+        if (size < 4) return f.id;
+        const int start = terminatorEnd (d, size, 4, enc);
+        if (id3Text (d + 4, start - 4, enc).isNotEmpty()) return "COMM:other";
+        if (value != nullptr) *value = id3Text (d + start, size - start, enc);
+        return f.id;
+    }
+    if (f.id == "TXXX")
+    {
+        const int start = terminatorEnd (d, size, 1, enc);
+        if (value != nullptr) *value = id3Text (d + start, size - start, enc);
+        return "TXXX:" + id3Text (d + 1, start - 1, enc).toUpperCase();
+    }
+    if (value != nullptr) *value = id3Text (d + 1, size - 1, enc);
+    return f.id;
+}
+
+// false = etiqueta que no se sabe reescribir sin perder datos: mejor no tocar el archivo
+bool splitTag (const juce::MemoryBlock& tag, int& version, std::vector<Frame>& frames)
+{
+    auto* p = static_cast<const juce::uint8*> (tag.getData());
+    if (tag.getSize() < 10 || memcmp (p, "ID3", 3) != 0 || (p[3] != 3 && p[3] != 4)) return false;
+    version = p[3];
+    const bool v4 = version == 4, unsync = (p[5] & 0x80) != 0;
+    if (v4 && unsync) return false;
+    const int size = synchsafeAt (p + 6);
+    if (size + 10 > (int) tag.getSize()) return false;
+
+    juce::MemoryOutputStream plain;
+    for (int i = 10; i < 10 + size; ++i)
+    {
+        plain.writeByte ((char) p[i]);
+        if (unsync && p[i] == 0xff && i + 1 < 10 + size && p[i + 1] == 0) ++i;
+    }
+    auto* q = static_cast<const juce::uint8*> (plain.getData());
+    const int end = (int) plain.getDataSize();
+    int pos = 0;
+    if ((p[5] & 0x40) != 0 && end >= 4) pos = v4 ? synchsafeAt (q) : (int) juce::ByteOrder::bigEndianInt (q) + 4;
+
+    while (pos >= 0 && pos + 10 <= end && q[pos] != 0)
+    {
+        for (int i = 0; i < 4; ++i)
+            if (! juce::String ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").containsChar ((juce::juce_wchar) q[pos + i])) return false;
+        const int n = v4 ? synchsafeAt (q + pos + 4) : (int) juce::ByteOrder::bigEndianInt (q + pos + 4);
+        if (n < 0 || n > end - pos - 10) return false;
+        Frame f;
+        f.id = juce::String (reinterpret_cast<const char*> (q + pos), 4);
+        f.flags[0] = q[pos + 8];
+        f.flags[1] = q[pos + 9];
+        f.data.append (q + pos + 10, (size_t) n);
+        frames.push_back (std::move (f));
+        pos += 10 + n;
+    }
+    return true;
+}
+
+juce::MemoryBlock joinTag (int version, const std::vector<Frame>& frames)
+{
+    juce::MemoryOutputStream body;
+    for (auto& f : frames)
+    {
+        body.write (f.id.toRawUTF8(), 4);
+        putSize (body, (int) f.data.getSize(), version == 4);
+        body.write (f.flags, 2);
+        body.write (f.data.getData(), f.data.getSize());
+    }
+    body.writeRepeatedByte (0, 1024);
+    juce::MemoryOutputStream tag;
+    tag.write ("ID3", 3);
+    tag.writeByte ((char) version);
+    tag.writeByte (0);
+    tag.writeByte (0);
+    putSize (tag, (int) body.getDataSize(), true);
+    tag.write (body.getData(), body.getDataSize());
+    return tag.getMemoryBlock();
+}
+
+// Donde esta la etiqueta dentro del archivo, y que trozos hay que copiar tal cual
+struct Layout
+{
+    enum Kind { mp3, riff, aiff } kind = mp3;
+    juce::MemoryBlock tag;
+    juce::int64 audioStart = 0;                                  // MP3
+    std::vector<std::pair<juce::int64, juce::int64>> chunks;     // WAV / AIFF: inicio y largo
+    juce::int64 tail = 0;                                        // bytes despues del contenedor
+};
+
+bool readLayout (const juce::File& file, Layout& l)
+{
+    juce::FileInputStream in (file);
+    if (! in.openedOk()) return false;
+    const auto length = in.getTotalLength();
+    juce::uint8 head[12] = {};
+    if (in.read (head, 12) != 12) return false;
+
+    if (memcmp (head, "RIFF", 4) == 0 && memcmp (head + 8, "WAVE", 4) == 0) l.kind = Layout::riff;
+    else if (memcmp (head, "FORM", 4) == 0 && memcmp (head + 8, "AIF", 3) == 0) l.kind = Layout::aiff;
+    else
+    {
+        if (! file.hasFileExtension ("mp3")) return false;
+        if (memcmp (head, "ID3", 3) != 0) return true;
+        const juce::int64 size = 10 + synchsafeAt (head + 6) + ((head[5] & 0x10) != 0 ? 10 : 0);
+        if (size > length || size > 32000000) return false;
+        in.setPosition (0);
+        in.readIntoMemoryBlock (l.tag, (ssize_t) size);
+        l.audioStart = size;
+        return true;
+    }
+
+    const bool big = l.kind == Layout::aiff;
+    const auto declared = (juce::int64) (big ? juce::ByteOrder::bigEndianInt (head + 4) : juce::ByteOrder::littleEndianInt (head + 4));
+    const auto end = juce::jmin (length, declared + 8);
+    juce::int64 pos = 12;
+    while (pos + 8 <= end)
+    {
+        in.setPosition (pos);
+        char id[4];
+        if (in.read (id, 4) != 4) return false;
+        const auto size = (juce::int64) (juce::uint32) (big ? in.readIntBigEndian() : in.readInt());
+        if (pos + 8 + size > length) return false;    // archivo cortado: no se toca
+        if (memcmp (id, "id3 ", 4) == 0 || memcmp (id, "ID3 ", 4) == 0)
+        {
+            if (size > 32000000) return false;
+            l.tag.reset();
+            in.readIntoMemoryBlock (l.tag, (ssize_t) size);
+        }
+        else l.chunks.push_back ({ pos, 8 + size });
+        pos += 8 + size + (size & 1);
+    }
+    l.tail = juce::jmin (pos, length);
+    return ! l.chunks.empty();
+}
+
+Frames readFrames (const juce::File& file, const Frames& wanted, bool& ok)
+{
+    Frames result;
+    for (auto& w : wanted) result[w.first] = {};
+    Layout l;
+    ok = readLayout (file, l);
+    if (! ok || l.tag.getSize() == 0) return result;
+    int version = 3;
+    std::vector<Frame> frames;
+    ok = splitTag (l.tag, version, frames);
+    for (auto& f : frames)
+    {
+        juce::String value;
+        const auto key = keyOf (f, &value);
+        if (result.count (key) != 0) result[key] = value;
+    }
+    return result;
+}
+
+// Sustituye las tramas pedidas (valor vacio = quitar). Se escribe en un temporal y despues se cambia.
+bool writeFrames (const juce::File& file, const Frames& changes)
+{
+    Layout l;
+    if (! file.existsAsFile() || ! readLayout (file, l)) return false;
+    int version = 3;
+    std::vector<Frame> frames;
+    if (l.tag.getSize() > 0 && ! splitTag (l.tag, version, frames)) return false;
+    frames.erase (std::remove_if (frames.begin(), frames.end(), [&changes] (const Frame& f) { return changes.count (keyOf (f)) != 0; }),
+                  frames.end());
+    for (auto& c : changes)
+    {
+        if (c.second.isEmpty()) continue;
+        Frame f;
+        f.id = c.first.substring (0, 4);
+        f.data = makeBody (c.first, c.second);
+        frames.push_back (std::move (f));
+    }
+    const auto tag = joinTag (version, frames);
+
+    juce::TemporaryFile temp (file);
+    {
+        juce::FileInputStream in (file);
+        juce::FileOutputStream out (temp.getFile());
+        if (! in.openedOk() || ! out.openedOk()) return false;
+        auto copy = [&] (juce::int64 from, juce::int64 count)
+        {
+            return in.setPosition (from) && out.writeFromInputStream (in, count) == count;
+        };
+        if (l.kind == Layout::mp3)
+        {
+            out.write (tag.getData(), tag.getSize());
+            if (! copy (l.audioStart, in.getTotalLength() - l.audioStart)) return false;
+        }
+        else
+        {
+            const bool big = l.kind == Layout::aiff;
+            auto put = [&] (juce::int64 n) { if (big) out.writeIntBigEndian ((int) n); else out.writeInt ((int) n); };
+            juce::int64 total = 4 + 8 + (juce::int64) tag.getSize() + (juce::int64) (tag.getSize() & 1);
+            for (auto& c : l.chunks) total += c.second + (c.second & 1);
+            char head[12];
+            in.read (head, 12);
+            out.write (head, 4);
+            put (total);
+            out.write (head + 8, 4);
+            for (auto& c : l.chunks)
+            {
+                if (! copy (c.first, c.second)) return false;
+                if (c.second & 1) out.writeByte (0);
+            }
+            out.write (big ? "ID3 " : "id3 ", 4);
+            put ((juce::int64) tag.getSize());
+            out.write (tag.getData(), tag.getSize());
+            if (tag.getSize() & 1) out.writeByte (0);
+            if (in.getTotalLength() > l.tail && ! copy (l.tail, in.getTotalLength() - l.tail)) return false;
+        }
+        out.flush();
+        if (out.getStatus().failed()) return false;
+    }
+    return temp.overwriteTargetFileWithTemporary();
+}
+
+bool canTag (const juce::String& path) { return juce::File (path).hasFileExtension ("mp3;wav;aif;aiff"); }
+
+// Que trama guarda cada dato del programa
+juce::String frameFor (const juce::String& field)
+{
+    if (field == "name") return "TIT2";
+    if (field == "author") return "TPE1";
+    if (field == "bpm") return "TBPM";
+    if (field == "key") return "TKEY";
+    if (field == "tag") return "TCON";
+    if (field == "comment") return "COMM";
+    if (field == "type") return "TXXX:TYPE";
+    if (field == "color") return "TXXX:SM_COLOR";
+    return {};
 }
 
 void guessFromName (Sample& s)
@@ -219,16 +521,29 @@ void Library::removeFolder (const juce::String& path)
     sendChangeMessage();
 }
 
+// Todo lo que sale de las etiquetas y del nombre del archivo
+void Library::readMetadata (Sample& s) const
+{
+    s.name = s.file.getFileNameWithoutExtension();
+    s.author.clear(); s.bpm.clear(); s.key.clear(); s.type.clear(); s.comment.clear(); s.tag.clear(); s.color.clear();
+    s.art = {};
+    Extra extra;
+    readTags (s.file, s, extra);
+    guessFromName (s);
+    if (s.type.isEmpty())
+        s.type = s.name.containsIgnoreCase ("loop") || s.bpm.isNotEmpty() || s.seconds > 2.5 ? "Loop" : "One Shot";
+    s.loop = s.type.equalsIgnoreCase ("Loop");
+    if (extra.ownTitle && extra.title.isNotEmpty()) s.name = extra.title;
+}
+
 Sample Library::analyse (const juce::File& file)
 {
     Sample s;
     s.file = file;
-    s.name = file.getFileNameWithoutExtension();
     s.format = file.getFileExtension().substring (1).toUpperCase();
-    readTags (file, s);
 
     std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (file));
-    if (r == nullptr || r->sampleRate <= 0 || r->lengthInSamples <= 0) return s;
+    if (r == nullptr || r->sampleRate <= 0 || r->lengthInSamples <= 0) { readMetadata (s); return s; }
     s.rate = r->sampleRate;
     s.channels = (int) r->numChannels;
     s.seconds = (double) r->lengthInSamples / r->sampleRate;
@@ -272,9 +587,7 @@ Sample Library::analyse (const juce::File& file)
     s.features[18] = (float) (energy > 0 ? std::sqrt (diffEnergy / energy) * 2.0 : 0.0);
     s.features[19] = (float) (peak > 0 ? rms / peak * 2.0 : 0.0);
 
-    guessFromName (s);
-    s.loop = s.name.containsIgnoreCase ("loop") || s.bpm.isNotEmpty() || s.seconds > 2.5;
-    s.type = s.loop ? "Loop" : "One Shot";
+    readMetadata (s);
     return s;
 }
 
@@ -347,9 +660,55 @@ juce::Identifier idFor (const juce::String& path) { return juce::Identifier ("f"
 bool byFileName (const Sample& a, const Sample& b) { return a.file.getFileName().compareNatural (b.file.getFileName()) < 0; }
 }
 
-void Library::edit (const std::vector<Change>& changes, const juce::NamedValueSet& newSettings)
+void Library::refreshSample (const juce::String& path)
 {
-    const auto before = capture();
+    const juce::File file (path);
+    const juce::ScopedLock sl (lock);
+    for (auto& s : samples)
+        if (s.file == file) { readMetadata (s); break; }
+}
+
+// Pasa al archivo los datos que estan guardados en el programa; lo escrito deja de guardarse aparte,
+// para que despues mande el archivo (por si se cambia con Mp3tag)
+bool Library::writeFields (const juce::String& path, const juce::StringArray& fields, std::vector<TagWrite>& previous)
+{
+    Frames frames;
+    juce::StringArray written;
+    {
+        const juce::ScopedLock sl (lock);
+        const auto e = edits.getProperty (idFor (path), {});
+        for (auto& field : fields)
+        {
+            const auto frame = frameFor (field);
+            if (frame.isEmpty() || ! e.hasProperty (juce::Identifier (field))) continue;
+            frames[frame] = e[juce::Identifier (field)].toString();
+            if (field == "name") frames["TXXX:SM_NAME"] = frames[frame].isEmpty() ? "" : "1";
+            written.add (field);
+        }
+    }
+    if (frames.empty()) return true;
+    bool ok = false;
+    const auto old = readFrames (juce::File (path), frames, ok);
+    if (! ok || ! writeFrames (juce::File (path), frames)) return false;
+    previous.push_back ({ path, old });
+    {
+        const juce::ScopedLock sl (lock);
+        const auto e = edits.getProperty (idFor (path), {});
+        if (auto* object = e.getDynamicObject())
+            for (auto& field : written)
+                // Un dato borrado si se recuerda: si no, volveria a deducirse del nombre
+                if (e[juce::Identifier (field)].toString().isNotEmpty()) object->removeProperty (juce::Identifier (field));
+    }
+    refreshSample (path);
+    return true;
+}
+
+int Library::edit (const std::vector<Change>& changes, const juce::NamedValueSet& newSettings)
+{
+    const bool scanning = isThreadRunning();
+    stopThread (10000);
+    auto before = capture();
+    std::map<juce::String, juce::StringArray> touched;
     {
         const juce::ScopedLock sl (lock);
         for (auto& c : changes)
@@ -357,20 +716,65 @@ void Library::edit (const std::vector<Change>& changes, const juce::NamedValueSe
             const auto id = idFor (c.path);
             if (! edits.getProperty (id, {}).isObject()) edits.getDynamicObject()->setProperty (id, makeObject());
             edits.getProperty (id, {}).getDynamicObject()->setProperty (c.field, c.value);
+            touched[c.path].addIfNotAlreadyThere (c.field);
         }
         for (int i = 0; i < newSettings.size(); ++i)
             settings.getDynamicObject()->setProperty (newSettings.getName (i), newSettings.getValueAt (i));
     }
-    remember (before);
+    int failed = 0;
+    for (auto& f : touched)
+        if (canTag (f.first) && ! writeFields (f.first, f.second, before.tags)) ++failed;
+    remember (std::move (before));
     save();
+    if (scanning) startThread();
     sendChangeMessage();
+    return failed;
+}
+
+int Library::writeAll (const juce::StringArray& paths)
+{
+    const bool scanning = isThreadRunning();
+    stopThread (10000);
+    auto before = capture();
+    int failed = 0;
+    for (auto& path : paths)
+    {
+        if (! canTag (path)) continue;
+        juce::StringArray fields;
+        {
+            const juce::ScopedLock sl (lock);
+            const juce::File file (path);
+            for (auto s : samples)
+            {
+                if (s.file != file) continue;
+                applyEdits (s);
+                const auto id = idFor (path);
+                if (! edits.getProperty (id, {}).isObject()) edits.getDynamicObject()->setProperty (id, makeObject());
+                const std::pair<const char*, juce::String> values[] = { { "name", s.name }, { "author", s.author },
+                    { "bpm", s.bpm }, { "key", s.key }, { "tag", s.tag }, { "comment", s.comment }, { "type", s.type }, { "color", s.color } };
+                for (auto& v : values)
+                    if (v.second.isNotEmpty())
+                    {
+                        edits.getProperty (id, {}).getDynamicObject()->setProperty (v.first, v.second);
+                        fields.add (v.first);
+                    }
+                break;
+            }
+        }
+        if (! writeFields (path, fields, before.tags)) ++failed;
+    }
+    if (! before.tags.empty()) remember (std::move (before));
+    save();
+    if (scanning) startThread();
+    sendChangeMessage();
+    return failed;
 }
 
 Library::State Library::capture() const
 {
     const juce::ScopedLock sl (lock);
     return { edits.clone(), settings.getProperty ("searches", {}).clone(), settings.getProperty ("hiddenTags", {}).clone(),
-             folders, looseFiles, {} };
+             folders, looseFiles, {}, {} };
 }
 
 void Library::remember (State state)
@@ -464,6 +868,19 @@ juce::StringArray Library::moveFiles (const std::vector<FileMove>& moves, bool r
         }
         relocate (done);
     }
+    if (renaming)
+    {
+        std::vector<TagWrite> written;
+        const juce::StringArray fields { "name", "author", "bpm", "key", "tag", "comment", "type", "color" };
+        for (auto& d : done)
+        {
+            const auto path = d.to.getFullPathName();
+            if (canTag (path)) writeFields (path, fields, written);
+            // En el estado anterior el archivo se llamaba como antes
+            if (! written.empty() && written.back().path == path) written.back().path = d.from.getFullPathName();
+        }
+        before.tags = std::move (written);
+    }
     if (! done.empty()) remember (std::move (before));
     save();
     startThread();
@@ -510,6 +927,23 @@ bool Library::step (std::vector<State>& from, std::vector<State>& to, int& faile
             if (loose >= 0 && actual != m.to) looseFiles.set (loose, actual.getFullPathName());
         }
         relocate (current.moves);
+    }
+    for (auto& w : target.tags)
+    {
+        // Donde estaba el archivo antes de este paso, y donde esta ahora
+        auto before = w.path, after = w.path;
+        for (auto& m : back)
+            if (m.to.getFullPathName() == w.path)
+            {
+                before = after = m.from.getFullPathName();
+                for (auto& d : current.moves)
+                    if (d.from == m.from) after = d.to.getFullPathName();
+            }
+        bool ok = false;
+        const auto old = readFrames (juce::File (after), w.frames, ok);
+        if (ok && writeFrames (juce::File (after), w.frames)) current.tags.push_back ({ before, old });
+        else ++failed;
+        refreshSample (after);
     }
     to.push_back (std::move (current));
     save();

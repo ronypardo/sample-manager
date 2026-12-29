@@ -54,9 +54,20 @@ void SampleManagerProcessor::play (const juce::File& file)
         source = std::make_unique<juce::AudioFormatReaderSource> (reader, true);
         transport.setSource (source.get(), small ? 0 : 32768, small ? nullptr : &readAhead, rate, 2);
         transport.start();
+        streaming = ! small;
     }
 }
 
 void SampleManagerProcessor::stop() { transport.stop(); }
+
+void SampleManagerProcessor::release()
+{
+    // Los samples cortos se escuchan desde memoria: no hace falta cortar el sonido
+    if (! streaming) return;
+    streaming = false;
+    transport.stop();
+    transport.setSource (nullptr);
+    source.reset();
+}
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new SampleManagerProcessor(); }

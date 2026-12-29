@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <map>
 
 inline juce::String tr8 (const char* s) { return juce::String::fromUTF8 (s); }
 
@@ -16,7 +17,8 @@ struct Sample
 };
 
 // Carpetas, archivos sueltos, ediciones del usuario y ajustes.
-// Las ediciones se guardan en la base de datos del programa: los audios no se modifican.
+// Los datos editados se escriben en el ID3v2 de cada audio (MP3, WAV, AIFF), para que viajen con el
+// archivo y se lean en Mp3tag. En FLAC y OGG solo quedan en la base de datos del programa.
 class Library : private juce::Thread, public juce::ChangeBroadcaster
 {
 public:
@@ -27,7 +29,11 @@ public:
     void removeFolder (const juce::String& path);
     // Un cambio de un dato de un sonido. Todos los cambios de una llamada se deshacen juntos.
     struct Change { juce::String path, field; juce::var value; };
-    void edit (const std::vector<Change>& changes, const juce::NamedValueSet& newSettings = {});
+    // Devuelve cuantos archivos no se pudieron escribir (los datos quedan igualmente en el programa).
+    int edit (const std::vector<Change>& changes, const juce::NamedValueSet& newSettings = {});
+
+    // Escribe en los archivos todos los datos que muestra el programa
+    int writeAll (const juce::StringArray& paths);
 
     bool canUndo() const { return ! undoStack.empty(); }
     bool undo (int& failed) { return step (undoStack, redoStack, failed); }
@@ -53,6 +59,11 @@ private:
     void load();
     void save() const;
     Sample analyse (const juce::File&);
+    void readMetadata (Sample&) const;
+
+    // Valores anteriores de las tramas ID3 de un archivo, para poder deshacer
+    using Frames = std::map<juce::String, juce::String>;
+    struct TagWrite { juce::String path; Frames frames; };
     void applyEdits (Sample&) const;
 
     // Estado anterior a una accion, para Ctrl+Z
@@ -61,12 +72,15 @@ private:
         juce::var edits, searches, hiddenTags;
         juce::StringArray folders, looseFiles;
         std::vector<FileMove> moves;   // los movimientos que se hicieron al salir de este estado
+        std::vector<TagWrite> tags;    // tramas tal como estaban en este estado
     };
     State capture() const;
     void remember (State);
     bool step (std::vector<State>& from, std::vector<State>& to, int& failed);
     std::vector<FileMove> moveOnDisk (const std::vector<FileMove>&, int& failed);
     void relocate (const std::vector<FileMove>&);
+    bool writeFields (const juce::String& path, const juce::StringArray& fields, std::vector<TagWrite>& previous);
+    void refreshSample (const juce::String& path);
     std::vector<State> undoStack, redoStack;
 
     mutable juce::CriticalSection lock;

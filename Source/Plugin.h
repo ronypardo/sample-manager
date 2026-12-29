@@ -31,6 +31,8 @@ public:
 
     void play (const juce::File&);
     void stop();
+    void release();   // suelta el archivo que se estaba leyendo, para poder escribirlo
+    bool streaming = false;
 
     Library library;
     juce::AudioTransportSource transport;

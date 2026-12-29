@@ -180,6 +180,8 @@ struct Pill : juce::Button
     {
         setButtonText (label);
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
     }
     int idealWidth (int padding = 16) const
     {
@@ -231,28 +233,32 @@ struct Pill : juce::Button
 struct TitleButton : juce::Button
 {
     juce::Colour ink = juce::Colours::white;
-    bool open = false;
-    TitleButton() : juce::Button ("Sample Manager") { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    bool rightClick = false;
+    TitleButton() : juce::Button ("Sample Manager")
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+    }
+    void clicked (const juce::ModifierKeys& mods) override { rightClick = mods.isPopupMenu(); }
     void paintButton (juce::Graphics& g, bool, bool) override
     {
-        const auto f = font (18.0f, true);
-        const juce::String name ("Sample Manager");
         g.setColour (ink);
-        g.setFont (f);
-        g.drawText (name, getLocalBounds(), juce::Justification::centredLeft, false);
-        const float x = (float) textWidth (f, name) + 11.0f, y = (float) getHeight() * 0.5f, d = open ? -2.5f : 2.5f;
-        juce::Path chevron;
-        chevron.startNewSubPath (x, y - d);
-        chevron.lineTo (x + 5.0f, y + d);
-        chevron.lineTo (x + 10.0f, y - d);
-        g.strokePath (chevron, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setFont (font (18.0f, true));
+        g.drawText ("Sample Manager", getLocalBounds(), juce::Justification::centredLeft, false);
     }
 };
 
 struct CheckLabel : juce::Button
 {
     juce::Colour ink = juce::Colours::white;
-    explicit CheckLabel (const juce::String& label) : juce::Button (label) { setClickingTogglesState (true); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    explicit CheckLabel (const juce::String& label) : juce::Button (label)
+    {
+        setClickingTogglesState (true);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+    }
     void paintButton (juce::Graphics& g, bool, bool) override
     {
         drawCheckbox (g, { 0.0f, (float) getHeight() * 0.5f - 10.0f, 20.0f, 20.0f }, getToggleState());
@@ -631,10 +637,11 @@ struct SettingsCard : juce::Component
 {
     bool grouping = true, standalone = false, canRestore = false;
     int colour = 0;
-    std::function<void()> onGrouping, onRename, onRestore, onAudio;
+    std::function<void()> onGrouping, onRename, onShortcuts, onWrite, onRestore, onAudio;
     std::function<void (int)> onColour;
+    static constexpr int rowsY = 176, rowStep = 42;
 
-    int wantedHeight() const { return standalone ? 312 : 268; }
+    int wantedHeight() const { return rowsY + (standalone ? 5 : 4) * rowStep + 8; }
     juce::Rectangle<int> swatch (int i) const { return { 16 + i * 47, 116, 44, 44 }; }
 
     void paint (juce::Graphics& g) override
@@ -670,21 +677,201 @@ struct SettingsCard : juce::Component
         g.setColour (line);
         g.fillRect (16, 172, getWidth() - 32, 1);
         g.setFont (font (13.0f));
-        g.setColour (fg);
-        g.drawText ("Renombrado masivo...", 16, 178, getWidth() - 32, 40, juce::Justification::centredLeft);
-        g.setColour (canRestore ? fg : muted.withAlpha (0.5f));
-        g.drawText ("Restaurar etiquetas quitadas", 16, 222, getWidth() - 32, 40, juce::Justification::centredLeft);
-        g.setColour (fg);
-        if (standalone) g.drawText ("Ajustes de audio...", 16, 266, getWidth() - 32, 40, juce::Justification::centredLeft);
+        const char* rows[] = { "Renombrado", "Atajos", "Escribir datos en los archivos", "Restaurar etiquetas quitadas", "Ajustes de audio..." };
+        for (int i = 0; i < (standalone ? 5 : 4); ++i)
+        {
+            g.setColour (i == 3 && ! canRestore ? muted.withAlpha (0.5f) : fg);
+            g.drawText (rows[i], 16, rowsY + 2 + i * rowStep, getWidth() - 32, 40, juce::Justification::centredLeft);
+        }
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (e.y >= 16 && e.y < 60) { if (onGrouping) onGrouping(); return; }
         for (int i = 0; i < 5; ++i)
             if (swatch (i).contains (e.getPosition())) { if (onColour) onColour (i); return; }
-        if (e.y >= 176 && e.y < 220) { if (onRename) onRename(); }
-        else if (e.y >= 220 && e.y < 264) { if (canRestore && onRestore) onRestore(); }
-        else if (standalone && e.y >= 264 && onAudio) onAudio();
+        if (e.y < rowsY) return;
+        const int row = (e.y - rowsY) / rowStep;
+        if (row == 0 && onRename) onRename();
+        else if (row == 1 && onShortcuts) onShortcuts();
+        else if (row == 2 && onWrite) onWrite();
+        else if (row == 3 && canRestore && onRestore) onRestore();
+        else if (row == 4 && standalone && onAudio) onAudio();
+    }
+};
+
+// ---------- atajos de teclado ----------
+struct Action { const char* id; const char* title; int code; int mods; };
+const Action actions[] = {
+    { "open", "Abrir ubicaci\xc3\xb3n del archivo", 'A', 0 },
+    { "rename", "Renombrar los seleccionados", 'R', 0 },
+    { "meta", "Mostrar u ocultar Metadatos", 'M', 0 },
+    { "folders", "Mostrar u ocultar Carpetas", 'C', 0 },
+    { "similar", "Abrir o cerrar Similares", 'S', 0 },
+    { "favourite", "Marcar o quitar favorito", 'F', 0 },
+    { "onlyfav", "Ver solo favoritos", 0, 0 },
+    { "loop", "Filtro Loop", 'L', 0 },
+    { "shot", "Filtro One Shot", 'O', 0 },
+    { "play", "Reproducir o detener", ' ', 0 },
+    { "search", "Buscar", 'F', juce::ModifierKeys::commandModifier },
+    { "clear", "Quitar todos los filtros", 0, 0 },
+    { "add", "Agregar carpeta", 0, 0 },
+    { "write", "Escribir datos en los archivos", 0, 0 },
+    { "settings", "Abrir Ajustes", 0, 0 },
+    { "undo", "Deshacer", 'Z', juce::ModifierKeys::commandModifier },
+    { "redo", "Rehacer", 'Y', juce::ModifierKeys::commandModifier } };
+constexpr int numActions = (int) (sizeof (actions) / sizeof (actions[0]));
+
+struct Shortcut
+{
+    int code = 0, mods = 0;
+    static Shortcut of (const juce::KeyPress& key)
+    {
+        const int wanted = juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier | juce::ModifierKeys::altModifier;
+        return { (int) juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) key.getKeyCode()), key.getModifiers().getRawFlags() & wanted };
+    }
+    bool operator== (const Shortcut& o) const { return code == o.code && mods == o.mods; }
+    juce::String text() const
+    {
+        if (code == 0) return {};
+        juce::String s;
+        if (mods & juce::ModifierKeys::commandModifier) s << "Ctrl+";
+        if (mods & juce::ModifierKeys::altModifier) s << "Alt+";
+        if (mods & juce::ModifierKeys::shiftModifier) s << "Shift+";
+        if (code == juce::KeyPress::spaceKey) return s + "Espacio";
+        if (code > 32 && code < 256) return s + juce::String::charToString ((juce::juce_wchar) code);
+        return s + juce::KeyPress (code).getTextDescription().toUpperCase();
+    }
+};
+
+struct ShortcutCard : juce::Component
+{
+    Shortcut keys[numActions];
+    int waiting = -1;
+    std::function<void()> onStore, onClose;
+    Pill reset { "Restaurar" }, done { "Cerrar" };
+
+    ShortcutCard()
+    {
+        setWantsKeyboardFocus (true);
+        for (auto* b : { &reset, &done }) addAndMakeVisible (b);
+        done.look (accent, juce::Colours::transparentBlack, juce::Colour (0xff0c1f1a));
+        done.bold = true;
+        done.onClick = [this] { if (onClose) onClose(); };
+        reset.onClick = [this]
+        {
+            for (int i = 0; i < numActions; ++i) keys[i] = { actions[i].code, actions[i].mods };
+            waiting = -1;
+            if (onStore) onStore();
+            repaint();
+        };
+    }
+    juce::Rectangle<int> row (int i) const { return { 16, 50 + i * 27, getWidth() - 32, 26 }; }
+    void resized() override
+    {
+        done.setBounds (getWidth() - 16 - 100, getHeight() - 48, 100, 34);
+        reset.setBounds (done.getX() - 8 - 110, done.getY(), 110, 34);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (hover);
+        g.fillRoundedRectangle (r, 16.0f);
+        g.setColour (edge);
+        g.drawRoundedRectangle (r, 16.0f, 1.0f);
+        g.setColour (fg);
+        g.setFont (font (15.0f, true));
+        g.drawText ("Atajos", 16, 14, 100, 24, juce::Justification::centredLeft);
+        g.setColour (muted);
+        g.setFont (font (12.0f));
+        g.drawText ("Clic en una tecla para cambiarla. Supr la quita.", 100, 14, getWidth() - 116, 24, juce::Justification::centredRight);
+        g.setFont (font (13.0f));
+        for (int i = 0; i < numActions; ++i)
+        {
+            const auto area = row (i);
+            g.setColour (fg);
+            g.drawText (tr8 (actions[i].title), area.withTrimmedRight (130), juce::Justification::centredLeft);
+            const auto box = area.withLeft (area.getRight() - 120).reduced (0, 2).toFloat();
+            g.setColour (panel);
+            g.fillRoundedRectangle (box, 6.0f);
+            g.setColour (i == waiting ? accent : edge);
+            g.drawRoundedRectangle (box, 6.0f, 1.0f);
+            const auto text = keys[i].text();
+            g.setColour (i == waiting ? accent : text.isEmpty() ? muted : fg);
+            g.drawText (i == waiting ? tr8 ("Pulsa una tecla\xe2\x80\xa6") : text.isEmpty() ? juce::String ("Sin tecla") : text,
+                        box.toNearestInt(), juce::Justification::centred);
+        }
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        waiting = -1;
+        for (int i = 0; i < numActions; ++i)
+            if (row (i).contains (e.getPosition())) waiting = i;
+        grabKeyboardFocus();
+        repaint();
+    }
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (waiting < 0)
+        {
+            if (key == juce::KeyPress::escapeKey && onClose) onClose();
+            return true;
+        }
+        const int code = key.getKeyCode();
+        // TAB, Enter y las flechas ya tienen su funcion en la lista
+        if (code == juce::KeyPress::tabKey || code == juce::KeyPress::returnKey || code == juce::KeyPress::upKey
+            || code == juce::KeyPress::downKey || code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey)
+            return true;
+        if (code != juce::KeyPress::escapeKey)
+        {
+            const bool remove = code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey;
+            const auto wanted = remove ? Shortcut() : Shortcut::of (key);
+            if (! remove)
+                for (auto& k : keys)
+                    if (k == wanted) k = {};   // una tecla solo hace una cosa
+            keys[waiting] = wanted;
+            if (onStore) onStore();
+        }
+        waiting = -1;
+        repaint();
+        return true;
+    }
+};
+
+// Pide un BPM o una nota propios para el filtro
+struct PromptCard : juce::Component
+{
+    juce::String title, hint, error;
+    juce::TextEditor input;
+    Pill cancel { "Cancelar" }, accept { "Agregar" };
+    PromptCard()
+    {
+        input.setFont (font (14.0f));
+        input.setJustification (juce::Justification::centredLeft);
+        input.setIndents (12, 0);
+        addAndMakeVisible (input);
+        accept.look (accent, juce::Colours::transparentBlack, juce::Colour (0xff0c1f1a));
+        accept.bold = true;
+        for (auto* b : { &cancel, &accept }) addAndMakeVisible (b);
+    }
+    void resized() override
+    {
+        input.setBounds (16, 44, getWidth() - 32, 36);
+        accept.setBounds (getWidth() - 16 - 100, getHeight() - 48, 100, 34);
+        cancel.setBounds (accept.getX() - 8 - 96, accept.getY(), 96, 34);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (hover);
+        g.fillRoundedRectangle (r, 16.0f);
+        g.setColour (edge);
+        g.drawRoundedRectangle (r, 16.0f, 1.0f);
+        g.setColour (fg);
+        g.setFont (font (15.0f, true));
+        g.drawText (title, 16, 12, getWidth() - 32, 24, juce::Justification::centredLeft);
+        g.setFont (font (12.0f));
+        g.setColour (error.isNotEmpty() ? gold : muted);
+        g.drawText (error.isNotEmpty() ? error : hint, 16, 84, getWidth() - 32, 20, juce::Justification::centredLeft);
     }
 };
 
@@ -755,30 +942,83 @@ struct ColourRow : juce::PopupMenu::CustomComponent
     }
 };
 
-// Renombrado: patrones con datos de cada sonido, numeracion, patrones guardados y usados antes
+// Como se escribe el nombre final
+struct NameFormat
+{
+    int textCase = 0, separator = 0, digits = 0;   // 0 = como esta / espacio / automatico
+    juce::String find, replace;
+    juce::String sep() const { return separator == 1 ? "_" : separator == 2 ? "-" : " "; }
+    static juce::String caseName (int i)
+    {
+        const char* names[] = { "Como est\xc3\xa1", "MAY\xc3\x9aSCULAS", "min\xc3\xbasculas", "Cada Palabra" };
+        return tr8 (names[juce::jlimit (0, 3, i)]);
+    }
+    static juce::String sepName (int i) { return i == 1 ? "Guion bajo _" : i == 2 ? "Guion -" : "Espacio"; }
+    juce::String apply (juce::String out) const
+    {
+        if (find.isNotEmpty()) out = out.replace (find, replace, true);
+        out = out.removeCharacters ("<>:\"/\\|?*");
+        while (out.contains ("  ")) out = out.replace ("  ", " ");
+        out = out.trimCharactersAtStart (" ._-").trimCharactersAtEnd (" ._-");
+        if (textCase == 1) out = out.toUpperCase();
+        if (textCase == 2) out = out.toLowerCase();
+        if (textCase == 3)
+        {
+            juce::String words;
+            bool first = true;
+            for (int i = 0; i < out.length(); ++i)
+            {
+                const auto c = out[i];
+                words += juce::String::charToString (first ? juce::CharacterFunctions::toUpperCase (c)
+                                                           : juce::CharacterFunctions::toLowerCase (c));
+                first = c == ' ' || c == '_' || c == '-';
+            }
+            out = words;
+        }
+        return separator == 0 ? out : out.replace (" ", sep());
+    }
+};
+
+// Una opcion de "+ Nombre": como se llama y que escribe
+struct Option { juce::String name, text; };
+
+std::vector<Option> defaultOptions()
+{
+    return { { "Nombre", "{Nombre}" }, { "Carpeta", "{Carpeta}" }, { "Etiqueta", "{Etiqueta}" }, { "BPM", "{BPM}" },
+             { "Nota", "{Nota}" }, { "Autor", "{Autor}" }, { "Tipo", "{Tipo}" } };
+}
+
+juce::String capitalised (const juce::String& s) { return s.substring (0, 1).toUpperCase() + s.substring (1); }
+
 struct RenameCard : juce::Component
 {
     std::vector<Sample> targets;   // en orden alfabetico
     juce::StringArray presets, history;
-    bool numbered = true;
-    std::function<void()> onStore;
+    std::vector<Option> options;
+    NameFormat format;
+    bool numbered = true, advanced = false, adding = false;
+    int editingOption = -1, editingPreset = -1;
+    std::function<void()> onStore, onClose;
     std::function<void (bool)> onTab;
     TabListener tabKeys;
-    juce::TextEditor name, start;
-    Pill cancel { "Cancelar" }, accept { "Renombrar" }, save;
+    juce::TextEditor name, start, newName, newText, optionName, optionText, presetText, find, replace;
+    Pill cancel { "Cancelar" }, accept { "Renombrar" }, save, plus { "+" }, addOption { "Agregar" }, stopAdding { "Cancelar" },
+         optionPick, optionSave { "Guardar" }, optionRemove { "Quitar" },
+         presetPick, presetSave { "Guardar" }, presetRemove { "Quitar" },
+         casePick, sepPick, digitsPick;
     juce::OwnedArray<Pill> tokens, presetChips, historyChips;
-    static constexpr int numberY = 148;
+    static constexpr int mainWidth = 520, sideWidth_ = 360, cardHeight = 538, numberY = 184, maxOptions = 20;
 
     RenameCard()
     {
-        for (auto* e : { &name, &start })
+        for (auto* e : { &name, &start, &newName, &newText, &optionName, &optionText, &presetText, &find, &replace })
         {
-            e->setFont (font (14.0f));
+            e->setFont (font (13.0f));
             e->setJustification (juce::Justification::centredLeft);
-            e->setIndents (12, 0);
-            e->onTextChange = [this] { repaint(); };
-            addAndMakeVisible (e);
+            e->setIndents (10, 0);
         }
+        name.setFont (font (14.0f));
+        for (auto* e : { &name, &start }) { addAndMakeVisible (e); e->onTextChange = [this] { styleTokens(); repaint(); }; }
         tabKeys.go = [safe = juce::Component::SafePointer<juce::Component> (this)] (bool back)
         {
             auto* card = dynamic_cast<RenameCard*> (safe.getComponent());
@@ -803,15 +1043,201 @@ struct RenameCard : juce::Component
             presets.insert (0, text);
             changed();
         };
+        cancel.onClick = [this] { if (onClose) onClose(); };
         for (auto* b : { &cancel, &accept, &save }) addAndMakeVisible (b);
 
-        const char* labels[] = { "nombre", "carpeta", "etiqueta", "bpm", "nota", "autor", "tipo" };
-        for (auto* l : labels)
+        plus.onClick = [this] { showAddMenu(); };
+        addAndMakeVisible (plus);
+        newName.setTextToShowWhenEmpty ("Nombre", muted);
+        newText.setTextToShowWhenEmpty (tr8 ("Lo que escribe (ej: RP {Nota})"), muted);
+        for (juce::Component* c : { (juce::Component*) &newName, (juce::Component*) &newText,
+                                    (juce::Component*) &addOption, (juce::Component*) &stopAdding })
+            addChildComponent (c);
+        addOption.onClick = [this]
         {
-            auto* b = tokens.add (new Pill ("+ " + juce::String (l)));
-            b->textSize = 12.0f;
-            b->onClick = [this, token = "{" + juce::String (l) + "}"] { name.insertTextAtCaret (token); name.grabKeyboardFocus(); };
-            addAndMakeVisible (b);
+            const auto n = capitalised (newName.getText().trim());
+            const auto value = newText.getText().trim();
+            if (n.isEmpty() || value.isEmpty()) return;
+            options.push_back ({ n, value });
+            adding = false;
+            changed();
+        };
+        newName.onReturnKey = newText.onReturnKey = [this] { addOption.triggerClick(); };
+        newName.onEscapeKey = newText.onEscapeKey = [this] { adding = false; changed(); };
+        stopAdding.onClick = [this] { adding = false; changed(); };
+
+        // ---- solo en Ajustes ----
+        optionName.setTextToShowWhenEmpty ("Nombre del boton", muted);
+        optionText.setTextToShowWhenEmpty ("Lo que escribe al pulsarlo", muted);
+        presetText.setTextToShowWhenEmpty (tr8 ("El patr\xc3\xb3n, ej: {Carpeta} {Nota}"), muted);
+        find.setTextToShowWhenEmpty ("Buscar texto", muted);
+        replace.setTextToShowWhenEmpty ("Reemplazar por", muted);
+        for (juce::Component* c : { (juce::Component*) &optionPick, (juce::Component*) &optionName, (juce::Component*) &optionText,
+                                    (juce::Component*) &optionSave, (juce::Component*) &optionRemove, (juce::Component*) &presetPick,
+                                    (juce::Component*) &presetText, (juce::Component*) &presetSave, (juce::Component*) &presetRemove,
+                                    (juce::Component*) &casePick, (juce::Component*) &sepPick, (juce::Component*) &digitsPick,
+                                    (juce::Component*) &find, (juce::Component*) &replace })
+            addChildComponent (c);
+        optionPick.onClick = [this]
+        {
+            juce::StringArray items { tr8 ("Nueva opci\xc3\xb3n") };
+            for (auto& o : options) items.add (o.name);
+            choose (optionPick, items, editingOption + 1, [this] (int i) { pickOption (i - 1); });
+        };
+        optionSave.onClick = [this]
+        {
+            const auto n = capitalised (optionName.getText().trim());
+            const auto value = optionText.getText().trim();
+            if (n.isEmpty() || value.isEmpty()) return;
+            if (editingOption >= 0 && editingOption < (int) options.size()) options[(size_t) editingOption] = { n, value };
+            else if ((int) options.size() < maxOptions) { options.push_back ({ n, value }); editingOption = (int) options.size() - 1; }
+            pickOption (editingOption);
+            changed();
+        };
+        optionRemove.onClick = [this]
+        {
+            if (editingOption < 0 || editingOption >= (int) options.size()) return;
+            options.erase (options.begin() + editingOption);
+            pickOption (-1);
+            changed();
+        };
+        presetPick.onClick = [this]
+        {
+            juce::StringArray items { tr8 ("Nuevo patr\xc3\xb3n") };
+            items.addArray (presets);
+            choose (presetPick, items, editingPreset + 1, [this] (int i) { pickPreset (i - 1); });
+        };
+        presetSave.onClick = [this]
+        {
+            const auto value = presetText.getText().trim();
+            if (value.isEmpty()) return;
+            if (editingPreset >= 0 && editingPreset < presets.size()) presets.set (editingPreset, value);
+            else { presets.insert (0, value); editingPreset = 0; }
+            pickPreset (editingPreset);
+            changed();
+        };
+        presetRemove.onClick = [this]
+        {
+            if (editingPreset < 0 || editingPreset >= presets.size()) return;
+            presets.remove (editingPreset);
+            pickPreset (-1);
+            changed();
+        };
+        casePick.onClick = [this]
+        {
+            juce::StringArray items;
+            for (int i = 0; i < 4; ++i) items.add (NameFormat::caseName (i));
+            choose (casePick, items, format.textCase, [this] (int i) { format.textCase = i; changed(); });
+        };
+        sepPick.onClick = [this]
+        {
+            juce::StringArray items;
+            for (int i = 0; i < 3; ++i) items.add (NameFormat::sepName (i));
+            choose (sepPick, items, format.separator, [this] (int i) { format.separator = i; changed(); });
+        };
+        digitsPick.onClick = [this]
+        {
+            choose (digitsPick, { tr8 ("Autom\xc3\xa1tico"), "1", "01", "001", "0001" }, format.digits,
+                    [this] (int i) { format.digits = i; changed(); });
+        };
+        find.onTextChange = [this] { format.find = find.getText(); if (onStore) onStore(); repaint(); };
+        replace.onTextChange = [this] { format.replace = replace.getText(); if (onStore) onStore(); repaint(); };
+    }
+
+    void choose (juce::Component& at, const juce::StringArray& items, int current, std::function<void (int)> picked)
+    {
+        juce::PopupMenu m;
+        m.setLookAndFeel (&getLookAndFeel());
+        for (int i = 0; i < items.size(); ++i) m.addItem (i + 1, items[i], true, i == current);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (at).withStandardItemHeight (28),
+                         [safe = juce::Component::SafePointer<juce::Component> (this), picked] (int result)
+                         {
+                             if (safe != nullptr && result > 0) picked (result - 1);
+                         });
+    }
+
+    void pickOption (int i)
+    {
+        editingOption = i;
+        const bool ok = i >= 0 && i < (int) options.size();
+        optionName.setText (ok ? options[(size_t) i].name : juce::String(), false);
+        optionText.setText (ok ? options[(size_t) i].text : juce::String(), false);
+        rebuild();
+    }
+
+    void pickPreset (int i)
+    {
+        editingPreset = i;
+        presetText.setText (i >= 0 && i < presets.size() ? presets[i] : juce::String(), false);
+        rebuild();
+    }
+
+    // El boton "+": volver a poner las que se quitaron, o crear una propia
+    void showAddMenu()
+    {
+        std::vector<Option> missing;
+        for (auto& d : defaultOptions())
+        {
+            bool there = false;
+            for (auto& o : options) there = there || o.name == d.name;
+            if (! there) missing.push_back (d);
+        }
+        auto startAdding = [this]
+        {
+            adding = true;
+            newName.clear();
+            newText.clear();
+            rebuild();
+            // El foco se pide cuando el menu ya se ha cerrado del todo
+            for (int delay : { 20, 150, 350 })
+                juce::Timer::callAfterDelay (delay, [safe = juce::Component::SafePointer<juce::Component> (this)]
+                {
+                    auto* card = dynamic_cast<RenameCard*> (safe.getComponent());
+                    if (card != nullptr && card->adding && ! card->newName.hasKeyboardFocus (true) && ! card->newText.hasKeyboardFocus (true))
+                        card->newName.grabKeyboardFocus();
+                });
+        };
+        if (missing.empty()) { startAdding(); return; }
+        juce::StringArray items;
+        for (auto& o : missing) items.add ("+ " + o.name);
+        items.add (tr8 ("Personalizado\xe2\x80\xa6"));
+        choose (plus, items, -1, [this, missing, startAdding] (int i)
+        {
+            if (i < (int) missing.size()) { options.push_back (missing[(size_t) i]); changed(); }
+            else startAdding();
+        });
+    }
+
+    // Un clic pone lo de la opcion en el nombre; otro clic lo quita
+    void toggle (const juce::String& value)
+    {
+        auto text = name.getText();
+        const int at = text.indexOfIgnoreCase (value);
+        if (at >= 0)
+        {
+            text = text.substring (0, at) + text.substring (at + value.length());
+            while (text.contains ("  ")) text = text.replace ("  ", " ");
+            text = text.trim();
+        }
+        else if (! text.isEmpty() && name.getHighlightedRegion().getLength() == text.length()) text = value;
+        else
+        {
+            text = text.trimEnd();
+            text = text.isEmpty() ? value : text + " " + value;
+        }
+        name.setText (text, false);
+        name.moveCaretToEnd();
+        name.grabKeyboardFocus();
+        styleTokens();
+        repaint();
+    }
+
+    void styleTokens()
+    {
+        for (int i = 0; i < tokens.size() && i < (int) options.size(); ++i)
+        {
+            const bool on = name.getText().containsIgnoreCase (options[(size_t) i].text);
+            tokens[i]->look (on ? juce::Colour (0xff173a33) : panel, on ? accent : edge, fg);
         }
     }
 
@@ -826,32 +1252,100 @@ struct RenameCard : juce::Component
 
     void rebuild()
     {
-        auto fill = [this] (juce::OwnedArray<Pill>& chips, juce::StringArray& list, int y)
+        tokens.clear();
+        int x = 20, y = 100;
+        auto place = [this, &x, &y] (juce::Component& c, int w)
+        {
+            if (x + w > mainWidth - 20) { x = 20; y += 28; }
+            c.setBounds (x, y, w, 24);
+            c.setVisible (! adding && y <= 156);
+            x += w + 5;
+        };
+        for (auto& option : options)
+        {
+            auto* b = tokens.add (new Pill ("+ " + option.name));
+            b->textSize = 12.0f;
+            addChildComponent (b);
+            place (*b, juce::jmin (200, b->idealWidth (5)));
+            b->onClick = [this, b, value = option.text, label = option.name]
+            {
+                if (b->rightClick)
+                {
+                    // clic derecho: aparece la X (ensancha el boton)
+                    const bool show = ! b->closable;
+                    for (auto* other : tokens) other->closable = false;
+                    b->closable = show;
+                    layoutTokens();
+                    return;
+                }
+                if (b->onClose())
+                {
+                    for (size_t i = 0; i < options.size(); ++i)
+                        if (options[i].name == label) { options.erase (options.begin() + (int) i); break; }
+                    changed();
+                    return;
+                }
+                toggle (value);
+            };
+        }
+        place (plus, 30);
+        if ((int) options.size() >= maxOptions) plus.setVisible (false);
+        newName.setVisible (adding);
+        newText.setVisible (adding);
+        addOption.setVisible (adding);
+        stopAdding.setVisible (adding);
+        styleTokens();
+
+        auto fill = [this] (juce::OwnedArray<Pill>& chips, juce::StringArray& list, int top)
         {
             chips.clear();
-            int x = 20, row = 0;
+            int cx = 20, row = 0;
             for (auto& text : list)
             {
                 auto* b = new Pill (text);
                 b->textSize = 12.0f;
                 b->closable = true;
-                const int w = juce::jmin (getWidth() - 40, b->idealWidth (10));
-                if (x + w > getWidth() - 20) { x = 20; ++row; }
+                const int w = juce::jmin (mainWidth - 40, b->idealWidth (10));
+                if (cx + w > mainWidth - 20) { cx = 20; ++row; }
                 if (row > 1) { delete b; break; }
                 chips.add (b);
                 addAndMakeVisible (b);
-                b->setBounds (x, y + row * 32, w, 26);
-                x += w + 8;
+                b->setBounds (cx, top + row * 30, w, 26);
+                cx += w + 8;
                 b->onClick = [this, b, &list, text]
                 {
-                    if (b->onClose()) { list.removeString (text); changed(); }
-                    else { name.setText (text, true); name.grabKeyboardFocus(); }
+                    if (b->onClose()) { list.removeString (text); changed(); return; }
+                    name.setText (name.getText() == text ? juce::String() : text, true);
+                    name.grabKeyboardFocus();
                 };
             }
         };
-        fill (presetChips, presets, 210);
-        fill (historyChips, history, 304);
+        fill (presetChips, presets, 240);
+        fill (historyChips, history, 326);
+
+        optionPick.setButtonText (editingOption >= 0 && editingOption < (int) options.size() ? options[(size_t) editingOption].name
+                                                                                             : tr8 ("Nueva opci\xc3\xb3n"));
+        presetPick.setButtonText (editingPreset >= 0 && editingPreset < presets.size() ? presets[editingPreset]
+                                                                                        : tr8 ("Nuevo patr\xc3\xb3n"));
+        casePick.setButtonText (NameFormat::caseName (format.textCase));
+        sepPick.setButtonText (NameFormat::sepName (format.separator));
+        const juce::StringArray digitNames { tr8 ("Cifras: auto"), "Cifras: 1", "Cifras: 01", "Cifras: 001", "Cifras: 0001" };
+        digitsPick.setButtonText (digitNames[juce::jlimit (0, 4, format.digits)]);
         repaint();
+    }
+
+    void layoutTokens()
+    {
+        int x = 20, y = 100;
+        auto place = [&x, &y] (juce::Component& c, int w)
+        {
+            if (x + w > mainWidth - 20) { x = 20; y += 28; }
+            c.setBounds (x, y, w, 24);
+            c.setVisible (y <= 156);
+            x += w + 5;
+        };
+        for (auto* b : tokens) { place (*b, juce::jmin (200, b->idealWidth (b->closable ? 10 : 5))); b->repaint(); }
+        place (plus, 30);
     }
 
     juce::String expand (const Sample& s) const
@@ -861,9 +1355,7 @@ struct RenameCard : juce::Component
             { "{nombre}", s.file.getFileNameWithoutExtension() }, { "{carpeta}", s.file.getParentDirectory().getFileName() },
             { "{etiqueta}", s.tag }, { "{bpm}", s.bpm }, { "{nota}", s.key }, { "{autor}", s.author }, { "{tipo}", s.type } };
         for (auto& v : values) out = out.replace (v.first, v.second, true);
-        out = out.removeCharacters ("<>:\"/\\|?*");
-        while (out.contains ("  ")) out = out.replace ("  ", " ");
-        return out.trimCharactersAtStart (" ._-").trimCharactersAtEnd (" ._-");
+        return format.apply (out);
     }
 
     // Los archivos se numeran en orden alfabetico, saltando numeros que ya existan en la carpeta
@@ -873,7 +1365,7 @@ struct RenameCard : juce::Component
         juce::StringArray own, taken;
         for (auto& s : targets) own.add (s.file.getFullPathName());
         int number = juce::jmax (0, start.getText().getIntValue());
-        const int digits = number + (int) targets.size() > 100 ? 3 : 2;
+        const int digits = format.digits > 0 ? format.digits : number + (int) targets.size() > 100 ? 3 : 2;
         for (auto& s : targets)
         {
             const auto base = expand (s);
@@ -882,7 +1374,7 @@ struct RenameCard : juce::Component
             auto to = s.file.getSiblingFile (base + ext);
             if (numbered)
             {
-                do to = s.file.getSiblingFile (base + " " + juce::String (number++).paddedLeft ('0', digits) + ext);
+                do to = s.file.getSiblingFile (base + format.sep() + juce::String (number++).paddedLeft ('0', digits) + ext);
                 while (taken.contains (to.getFullPathName(), true) || (to.exists() && ! own.contains (to.getFullPathName(), true)));
             }
             else
@@ -898,14 +1390,42 @@ struct RenameCard : juce::Component
 
     void resized() override
     {
-        name.setBounds (20, 50, getWidth() - 40, 40);
-        int x = 20;
-        for (auto* b : tokens) { const int w = b->idealWidth (8); b->setBounds (x, 100, w, 26); x += w + 6; }
-        start.setBounds (getWidth() - 20 - 70, numberY - 4, 70, 30);
-        save.setBounds (getWidth() - 20 - 150, 178, 150, 26);
-        accept.setBounds (getWidth() - 20 - 112, getHeight() - 56, 112, 40);
-        cancel.setBounds (accept.getX() - 8 - 96, accept.getY(), 96, 40);
+        name.setBounds (20, 50, mainWidth - 40, 40);
+        newName.setBounds (20, 100, 130, 28);
+        newText.setBounds (158, 100, 190, 28);
+        addOption.setBounds (356, 100, 78, 28);
+        stopAdding.setBounds (440, 100, 60, 28);
+        stopAdding.textSize = 11.0f;
+        start.setBounds (mainWidth - 20 - 70, numberY - 4, 70, 30);
+        save.setBounds (mainWidth - 20 - 150, 210, 150, 26);
+        accept.setBounds (mainWidth - 20 - 112, getHeight() - 50, 112, 38);
+        cancel.setBounds (accept.getX() - 8 - 96, accept.getY(), 96, 38);
         accept.setVisible (! targets.empty());
+        cancel.setButtonText (targets.empty() ? "Cerrar" : "Cancelar");
+
+        const int x = mainWidth + 16, w = sideWidth_ - 32, half = (w - 8) / 2;
+        optionPick.setBounds (x, 50, w, 28);
+        optionName.setBounds (x, 84, w, 28);
+        optionText.setBounds (x, 118, w, 28);
+        optionSave.setBounds (x, 152, half, 28);
+        optionRemove.setBounds (x + half + 8, 152, half, 28);
+        presetPick.setBounds (x, 220, w, 28);
+        presetText.setBounds (x, 254, w, 28);
+        presetSave.setBounds (x, 288, half, 28);
+        presetRemove.setBounds (x + half + 8, 288, half, 28);
+        casePick.setBounds (x, 356, w, 28);
+        sepPick.setBounds (x, 390, half, 28);
+        digitsPick.setBounds (x + half + 8, 390, half, 28);
+        find.setBounds (x, 424, w, 28);
+        replace.setBounds (x, 458, w, 28);
+        find.setText (format.find, false);
+        replace.setText (format.replace, false);
+        for (juce::Component* c : { (juce::Component*) &optionPick, (juce::Component*) &optionName, (juce::Component*) &optionText,
+                                    (juce::Component*) &optionSave, (juce::Component*) &optionRemove, (juce::Component*) &presetPick,
+                                    (juce::Component*) &presetText, (juce::Component*) &presetSave, (juce::Component*) &presetRemove,
+                                    (juce::Component*) &casePick, (juce::Component*) &sepPick, (juce::Component*) &digitsPick,
+                                    (juce::Component*) &find, (juce::Component*) &replace })
+            c->setVisible (advanced);
         rebuild();
     }
     void mouseUp (const juce::MouseEvent& e) override
@@ -927,22 +1447,23 @@ struct RenameCard : juce::Component
         g.setColour (fg);
         g.setFont (font (15.0f, true));
         const int count = (int) targets.size();
-        g.drawText (count == 0 ? juce::String ("Renombrado masivo")
+        g.drawText (count == 0 ? juce::String ("Renombrado")
                                : "Renombrar " + juce::String (count) + (count == 1 ? " sonido" : " sonidos"),
-                    20, 16, getWidth() - 40, 24, juce::Justification::centredLeft);
+                    20, 16, mainWidth - 40, 24, juce::Justification::centredLeft);
         drawCheckbox (g, { 20.0f, (float) numberY, 22.0f, 22.0f }, numbered);
         g.setFont (font (13.0f));
         g.setColour (fg);
         g.drawText ("Numerar 01, 02, 03...", 50, numberY, 260, 22, juce::Justification::centredLeft);
-        g.drawText ("Desde", getWidth() - 160, numberY, 62, 22, juce::Justification::centredRight);
+        g.drawText ("Desde", mainWidth - 160, numberY, 62, 22, juce::Justification::centredRight);
         g.setColour (muted);
-        g.drawText ("Mis patrones", 20, 182, 200, 20, juce::Justification::centredLeft);
-        g.drawText ("Usados antes", 20, 278, 200, 20, juce::Justification::centredLeft);
+        g.drawText ("Mis patrones", 20, 212, 200, 20, juce::Justification::centredLeft);
+        g.drawText ("Usados antes", 20, 302, 200, 20, juce::Justification::centredLeft);
         g.setFont (font (12.0f));
-        if (presetChips.isEmpty()) g.drawText (tr8 ("Escribe un nombre arriba y pulsa \"Guardar este patr\xc3\xb3n\""), 20, 212, getWidth() - 40, 22, juce::Justification::centredLeft);
-        if (historyChips.isEmpty()) g.drawText (tr8 ("Aqu\xc3\xad aparecer\xc3\xa1n los nombres que uses"), 20, 306, getWidth() - 40, 22, juce::Justification::centredLeft);
+        if (adding) g.drawText ("Nombre del boton y lo que escribe al pulsarlo.", 20, 134, mainWidth - 40, 20, juce::Justification::centredLeft);
+        if (presetChips.isEmpty()) g.drawText (tr8 ("Escribe un nombre arriba y pulsa \"Guardar este patr\xc3\xb3n\""), 20, 242, mainWidth - 40, 22, juce::Justification::centredLeft);
+        if (historyChips.isEmpty()) g.drawText (tr8 ("Aqu\xc3\xad aparecer\xc3\xa1n los nombres que uses"), 20, 328, mainWidth - 40, 22, juce::Justification::centredLeft);
         g.setColour (line);
-        g.fillRect (20, 370, getWidth() - 40, 1);
+        g.fillRect (20, 396, mainWidth - 40, 1);
         g.setFont (font (13.0f));
         g.setColour (muted);
         const auto list = moves();
@@ -953,9 +1474,23 @@ struct RenameCard : juce::Component
             preview = tr8 ("Quedar\xc3\xa1: ") + list.front().to.getFileName();
             if (list.size() > 1) preview << ",  " << list[1].to.getFileName() << tr8 ("\xe2\x80\xa6");
         }
-        g.drawText (preview, 20, 378, getWidth() - 40, 20, juce::Justification::centredLeft);
-        g.drawText ("Cambia los archivos originales. Ctrl+Z deshace, TAB pasa al siguiente.", 20, 398, getWidth() - 40, 20,
+        g.drawText (preview, 20, 404, mainWidth - 40, 20, juce::Justification::centredLeft);
+        g.drawText ("Cambia los archivos originales. Ctrl+Z deshace, TAB pasa al siguiente.", 20, 424, mainWidth - 40, 20,
                     juce::Justification::centredLeft);
+        juce::StringArray active;
+        if (format.textCase > 0) active.add (NameFormat::caseName (format.textCase));
+        if (format.separator > 0) active.add (NameFormat::sepName (format.separator));
+        if (format.find.isNotEmpty()) active.add ("cambia \"" + format.find + "\"");
+        if (! active.isEmpty())
+            g.drawText ("Formato activo: " + active.joinIntoString (", "), 20, 446, mainWidth - 40, 20, juce::Justification::centredLeft);
+        if (! advanced) return;
+        g.setColour (line);
+        g.fillRect (mainWidth, 16, 1, getHeight() - 32);
+        g.setFont (font (13.0f, true));
+        g.setColour (fg);
+        g.drawText ("Personalizar opciones", mainWidth + 16, 16, 300, 24, juce::Justification::centredLeft);
+        g.drawText ("Personalizar mis patrones", mainWidth + 16, 188, 300, 24, juce::Justification::centredLeft);
+        g.drawText ("Formato del nombre", mainWidth + 16, 326, 300, 24, juce::Justification::centredLeft);
     }
 };
 
@@ -980,7 +1515,12 @@ struct BigWave : juce::Component
 struct PlayButton : juce::Button
 {
     bool playing = false;
-    PlayButton() : juce::Button ("Reproducir") { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    PlayButton() : juce::Button ("Reproducir")
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+    }
     void paintButton (juce::Graphics& g, bool over, bool) override
     {
         g.setColour (over ? juce::Colours::white : fg);
@@ -1220,7 +1760,8 @@ public:
         for (int i = 0; i < numFields; ++i) columnBar.visible[i] = meta.visible[i] = (mask & (1 << i)) != 0;
 
         addAndMakeVisible (title);
-        title.onClick = [this] { showSettings(); };
+        title.onClick = [this] { if (title.rightClick) showSettings(); };
+        loadShortcuts();
 
         search.setFont (font (13.3f));
         search.setJustification (juce::Justification::centredLeft);
@@ -1234,8 +1775,8 @@ public:
 
         for (auto* b : { &bpmButton, &keyButton, &loopButton, &shotButton, &favButton, &addButton, &similarButton })
             addAndMakeVisible (b);
-        bpmButton.onClick = [this] { showBpmMenu(); };
-        keyButton.onClick = [this] { showKeyMenu(); };
+        bpmButton.onClick = [this] { showFilterMenu (false); };
+        keyButton.onClick = [this] { showFilterMenu (true); };
         loopButton.onClick = [this] { onlyLoop = ! onlyLoop; onlyShot = false; refresh(); };
         shotButton.onClick = [this] { onlyShot = ! onlyShot; onlyLoop = false; refresh(); };
         favButton.onClick = [this] { onlyFav = ! onlyFav; refresh(); resized(); };
@@ -1436,12 +1977,12 @@ public:
 
     void resized() override
     {
-        if (renameCard == nullptr)   // la ventana de renombrar no se cierra si la lista se actualiza
+        // Las ventanas donde se escribe no se cierran si la lista se actualiza
+        if (renameCard == nullptr && shortcutCard == nullptr && promptCard == nullptr)
         {
             overlay.reset();
             settingsCard.reset();
             columnCard.reset();
-            title.open = false;
         }
 
         auto r = getLocalBounds();
@@ -1491,7 +2032,8 @@ public:
         if (overlay != nullptr)
         {
             overlay->setBounds (getLocalBounds());
-            if (renameCard != nullptr) renameCard->setCentrePosition (getLocalBounds().getCentre());
+            if (overlay->card != nullptr && (renameCard != nullptr || shortcutCard != nullptr || promptCard != nullptr))
+                overlay->card->setCentrePosition (getLocalBounds().getCentre());
             overlay->toFront (false);
         }
         repaint();
@@ -1638,6 +2180,7 @@ public:
     void applyMoves (const std::vector<Library::FileMove>& moves, bool renaming)
     {
         proc.stop();
+        proc.release();
         int failed = 0;
         const auto result = proc.library.moveFiles (moves, renaming, failed);
         marked = result;
@@ -1651,12 +2194,15 @@ public:
         if (! file.existsAsFile()) return;
         juce::PopupMenu m;
         m.setLookAndFeel (&theme);
-        m.addItem (tr8 ("Abrir ubicaci\xc3\xb3n en Windows"), [file] { file.revealToUser(); });
         auto paths = fromList ? selectedPaths() : juce::StringArray();
         if (paths.isEmpty()) paths.add (file.getFullPathName());
         const juce::Component::SafePointer<Editor> safe (this);
-        m.addItem (paths.size() > 1 ? "Renombrar " + juce::String (paths.size()) + " sonidos..." : juce::String ("Renombrar..."),
-                   [safe, paths] { if (safe != nullptr) safe->showRename (paths); });
+        juce::PopupMenu::Item open (tr8 ("Abrir ubicaci\xc3\xb3n en Windows"));
+        open.shortcutKeyDescription = shortcutText ("open");
+        m.addItem (open.setAction ([safe, paths] { if (safe != nullptr) safe->reveal (paths); }));
+        juce::PopupMenu::Item rename (paths.size() > 1 ? "Renombrar " + juce::String (paths.size()) + " sonidos..." : juce::String ("Renombrar..."));
+        rename.shortcutKeyDescription = shortcutText ("rename");
+        m.addItem (rename.setAction ([safe, paths] { if (safe != nullptr) safe->showRename (paths); }));
         m.addSeparator();
         auto colours = std::make_unique<ColourRow>();
         colours->onPick = [safe, paths] (juce::String value)
@@ -1762,6 +2308,7 @@ public:
     {
         closeMenus();
         proc.stop();
+        proc.release();
         int failed = 0;
         const bool done = forward ? proc.library.redo (failed) : proc.library.undo (failed);
         if (! done) return;
@@ -1815,29 +2362,61 @@ public:
         return values;
     }
 
-    void showRename (const juce::StringArray& paths)
+    std::vector<Option> storedOptions() const
+    {
+        if (proc.library.getSetting ("renameOptions", {}).getArray() == nullptr) return defaultOptions();
+        std::vector<Option> result;
+        for (auto& line : stored ("renameOptions"))
+            result.push_back ({ line.upToFirstOccurrenceOf ("\t", false, false), line.fromFirstOccurrenceOf ("\t", false, false) });
+        return result;
+    }
+
+    void dropCards()
     {
         overlay.reset();
         settingsCard.reset();
         columnCard.reset();
-        title.open = false;
+        renameCard.reset();
+        shortcutCard.reset();
+        promptCard.reset();
+    }
+
+    void showRename (const juce::StringArray& paths, bool advanced = false)
+    {
+        dropCards();
         renameCard = std::make_unique<RenameCard>();
         for (auto& s : all)
             if (paths.contains (s.file.getFullPathName())) renameCard->targets.push_back (s);
         std::stable_sort (renameCard->targets.begin(), renameCard->targets.end(), [] (const Sample& a, const Sample& b)
                           { return a.file.getFileName().compareNatural (b.file.getFileName()) < 0; });
         const bool several = paths.size() != 1;
+        renameCard->advanced = advanced;
         renameCard->numbered = several && (bool) proc.library.getSetting ("renameNumber", true);
         renameCard->presets = stored ("renamePresets");
         renameCard->history = stored ("renameHistory");
+        renameCard->options = storedOptions();
+        renameCard->format.textCase = (int) proc.library.getSetting ("renameCase", 0);
+        renameCard->format.separator = (int) proc.library.getSetting ("renameSeparator", 0);
+        renameCard->format.digits = (int) proc.library.getSetting ("renameDigits", 0);
+        renameCard->format.find = proc.library.getSetting ("renameFind", "").toString();
+        renameCard->format.replace = proc.library.getSetting ("renameReplace", "").toString();
         renameCard->name.setText (paths.isEmpty() ? juce::String() : commonName (paths), false);
         renameCard->onStore = [this, several]
         {
-            proc.library.setSetting ("renamePresets", toVar (renameCard->presets));
-            proc.library.setSetting ("renameHistory", toVar (renameCard->history));
-            if (several) proc.library.setSetting ("renameNumber", renameCard->numbered);
+            auto& card = *renameCard;
+            juce::StringArray options;
+            for (auto& o : card.options) options.add (o.name + "\t" + o.text);
+            proc.library.setSetting ("renameOptions", toVar (options));
+            proc.library.setSetting ("renamePresets", toVar (card.presets));
+            proc.library.setSetting ("renameHistory", toVar (card.history));
+            proc.library.setSetting ("renameCase", card.format.textCase);
+            proc.library.setSetting ("renameSeparator", card.format.separator);
+            proc.library.setSetting ("renameDigits", card.format.digits);
+            proc.library.setSetting ("renameFind", card.format.find);
+            proc.library.setSetting ("renameReplace", card.format.replace);
+            if (several) proc.library.setSetting ("renameNumber", card.numbered);
         };
-        renameCard->setSize (520, 484);
+        renameCard->setSize (RenameCard::mainWidth + (advanced ? RenameCard::sideWidth_ : 0), RenameCard::cardHeight);
         renameCard->setCentrePosition (getLocalBounds().getCentre());
         const juce::Component::SafePointer<Editor> safe (this);
         const auto accept = [safe]
@@ -1856,7 +2435,7 @@ public:
         };
         renameCard->accept.onClick = accept;
         renameCard->name.onReturnKey = accept;
-        renameCard->cancel.onClick = [this] { closeMenus(); };
+        renameCard->onClose = [this] { closeMenus(); };
         renameCard->name.onEscapeKey = [this] { closeMenus(); };
         openOverlay (*renameCard);
         // El foco se pide cuando el menu ya se ha cerrado del todo
@@ -1894,19 +2473,116 @@ public:
         proc.play (juce::File (path));
     }
 
+    void loadShortcuts()
+    {
+        const auto saved = proc.library.getSetting ("shortcuts", {});
+        for (int i = 0; i < numActions; ++i)
+        {
+            shortcuts[i] = { actions[i].code, actions[i].mods };
+            const juce::Identifier id (actions[i].id);
+            if (saved.hasProperty (id))
+            {
+                const auto text = saved[id].toString();
+                shortcuts[i] = { text.fromFirstOccurrenceOf (":", false, false).getIntValue(), text.getIntValue() };
+            }
+        }
+    }
+
+    juce::String shortcutText (const char* id) const
+    {
+        for (int i = 0; i < numActions; ++i)
+            if (juce::String (actions[i].id) == id) return shortcuts[i].text();
+        return {};
+    }
+
+    // A que sonidos afecta un atajo
+    juce::StringArray current() const
+    {
+        if (similarTo.isNotEmpty())
+        {
+            if (similarIndex >= 0 && similarIndex < similarPage.cards.size())
+                return juce::StringArray (similarPage.cards[similarIndex]->s.file.getFullPathName());
+            return juce::StringArray (similarTo);
+        }
+        auto paths = selectedPaths();
+        if (paths.isEmpty() && selected.isNotEmpty()) paths.add (selected);
+        return paths;
+    }
+
+    // Abre la carpeta original de cada sonido (una ventana por carpeta)
+    void reveal (const juce::StringArray& paths)
+    {
+        juce::StringArray opened;
+        for (auto& p : paths)
+        {
+            const juce::File file (p);
+            const auto folder = file.getParentDirectory().getFullPathName();
+            if (opened.contains (folder) || opened.size() >= 5) continue;
+            opened.add (folder);
+            file.revealToUser();
+        }
+    }
+
+    void run (const juce::String& id)
+    {
+        if (id == "open") reveal (current());
+        else if (id == "rename") { const auto paths = current(); if (! paths.isEmpty()) showRename (paths); }
+        else if (id == "meta") metaButton.setToggleState (! showMeta, juce::sendNotificationSync);
+        else if (id == "folders") foldersButton.setToggleState (! showFolders, juce::sendNotificationSync);
+        else if (id == "similar")
+        {
+            if (similarTo.isEmpty()) openSimilar();
+            else { similarTo.clear(); refresh(); resized(); table.grabKeyboardFocus(); }
+        }
+        else if (id == "favourite")
+        {
+            const auto paths = current();
+            bool every = true;
+            for (auto& s : all)
+                if (paths.contains (s.file.getFullPathName())) every = every && s.favorite;
+            if (! paths.isEmpty()) setFieldLater (paths, "favorite", ! every);
+        }
+        else if (id == "onlyfav") favButton.triggerClick();
+        else if (id == "loop") loopButton.triggerClick();
+        else if (id == "shot") shotButton.triggerClick();
+        else if (id == "play") { if (proc.transport.isPlaying()) proc.stop(); else if (selected.isNotEmpty()) audition (selected); }
+        else if (id == "search") search.grabKeyboardFocus();
+        else if (id == "clear")
+        {
+            search.setText ({}, false);
+            chipFilter.clear(); keyFilter.clear(); bpmFilter.clear();
+            onlyLoop = onlyShot = onlyFav = false;
+            refresh();
+            resized();
+        }
+        else if (id == "add") chooseFolder();
+        else if (id == "write") confirmWrite();
+        else if (id == "settings") showSettings();
+        else if (id == "undo") stepHistory (false);
+        else if (id == "redo") stepHistory (true);
+    }
+
     bool keyPressed (const juce::KeyPress& key) override
     {
-        const auto letter = juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) key.getKeyCode());
-        if (key.getModifiers().isCommandDown() && (letter == 'Z' || letter == 'Y'))
-        {
-            stepHistory (letter == 'Y' || key.getModifiers().isShiftDown());
-            return true;
-        }
         const bool up = key == juce::KeyPress::upKey, down = key == juce::KeyPress::downKey;
         // Recien cambiado un color: TAB abre los colores del siguiente
         if (key.getKeyCode() == juce::KeyPress::tabKey && similarTo.isEmpty() && ! lastColoured.isEmpty())
         {
             tabFrom (lastColoured, colourEdit, false, false, key.getModifiers().isShiftDown());
+            return true;
+        }
+        if (overlay != nullptr)
+        {
+            if (key != juce::KeyPress::escapeKey) return false;
+            closeMenus();
+            return true;
+        }
+        const auto pressed = Shortcut::of (key);
+        for (int i = 0; i < numActions; ++i)
+            if (shortcuts[i].code != 0 && shortcuts[i] == pressed) { run (actions[i].id); return true; }
+        if (pressed == Shortcut { 'Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier })
+        {
+            stepHistory (true);
             return true;
         }
         if (similarTo.isNotEmpty())
@@ -1918,10 +2594,70 @@ public:
             return true;
         }
         if ((! up && ! down) || rows.empty()) return false;
-        const int current = table.getSelectedRow();
-        table.selectRow (juce::jlimit (0, (int) rows.size() - 1, current < 0 ? 0 : current + (up ? -1 : 1)));
+        const int row = table.getSelectedRow();
+        table.selectRow (juce::jlimit (0, (int) rows.size() - 1, row < 0 ? 0 : row + (up ? -1 : 1)));
         table.grabKeyboardFocus();
         return true;
+    }
+
+    void showShortcuts()
+    {
+        dropCards();
+        shortcutCard = std::make_unique<ShortcutCard>();
+        for (int i = 0; i < numActions; ++i) shortcutCard->keys[i] = shortcuts[i];
+        shortcutCard->onStore = [this]
+        {
+            auto* object = new juce::DynamicObject();
+            for (int i = 0; i < numActions; ++i)
+            {
+                shortcuts[i] = shortcutCard->keys[i];
+                object->setProperty (actions[i].id, juce::String (shortcuts[i].mods) + ":" + juce::String (shortcuts[i].code));
+            }
+            proc.library.setSetting ("shortcuts", juce::var (object));
+        };
+        shortcutCard->onClose = [this] { closeMenus(); };
+        shortcutCard->setSize (440, 50 + numActions * 27 + 62);
+        shortcutCard->setCentrePosition (getLocalBounds().getCentre());
+        openOverlay (*shortcutCard);
+        shortcutCard->grabKeyboardFocus();
+    }
+
+    // Escribe en los archivos todo lo que se ve (seleccionados, o todos)
+    void confirmWrite()
+    {
+        closeMenus();
+        juce::StringArray paths;
+        if (table.getNumSelectedRows() > 1) paths = selectedPaths();
+        else for (auto& s : all) paths.add (s.file.getFullPathName());
+        if (paths.isEmpty()) return;
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+            .withIconType (juce::MessageBoxIconType::QuestionIcon)
+            .withTitle ("Sample Manager")
+            .withMessage (tr8 ("Se escribir\xc3\xa1n Nombre, Autor, BPM, Nota, Tipo, Comentario, Etiqueta y color en ")
+                          + juce::String (paths.size()) + (paths.size() == 1 ? " archivo" : " archivos")
+                          + tr8 (" (MP3, WAV y AIFF). Se puede deshacer con Ctrl+Z mientras no cierres el programa. \xc2\xbf""Continuar?"))
+            .withButton ("Escribir")
+            .withButton ("Cancelar")
+            .withAssociatedComponent (this),
+            [safe = juce::Component::SafePointer<Editor> (this), paths] (int result)
+            {
+                if (safe == nullptr || result != 1) return;
+                safe->proc.release();
+                safe->warnTags (safe->proc.library.writeAll (paths));
+                safe->table.grabKeyboardFocus();
+            });
+    }
+
+    void warnTags (int failed)
+    {
+        if (failed > 0)
+            juce::NativeMessageBox::showAsync (juce::MessageBoxOptions()
+                .withIconType (juce::MessageBoxIconType::WarningIcon)
+                .withTitle ("Sample Manager")
+                .withMessage ("No se pudieron escribir los metadatos en " + juce::String (failed)
+                              + tr8 (" archivos (pueden estar abiertos en otro programa o ser de solo lectura). Los datos quedan guardados en Sample Manager."))
+                .withButton ("OK")
+                .withAssociatedComponent (this), nullptr);
     }
 
     void chooseSimilar (int index)
@@ -2060,7 +2796,8 @@ private:
                 settings.set ("hiddenTags", toVar (hidden));
             }
         }
-        proc.library.edit (changes, settings);
+        proc.release();
+        warnTags (proc.library.edit (changes, settings));
         if (juce::Component::getCurrentlyFocusedComponent() == nullptr
             || dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
             table.grabKeyboardFocus();
@@ -2240,46 +2977,125 @@ private:
         int favourites = 0;
         for (auto& s : all) if (s.favorite) ++favourites;
         favButton.setButtonText ("Favoritos (" + juce::String (favourites) + ")");
-        bpmButton.setButtonText (bpmRange == 0 ? juce::String ("BPM") : "BPM: " + bpmName (bpmRange));
+        bpmButton.setButtonText (bpmFilter.isEmpty() ? juce::String ("BPM") : "BPM: " + bpmFilter);
         keyButton.setButtonText (keyFilter.isEmpty() ? juce::String ("Nota") : "Nota: " + keyFilter);
         title.repaint();
         metaButton.repaint();
     }
 
-    static juce::String bpmName (int range)
+    static juce::StringArray bpmPresets() { return { "Menos de 70", "70 a 90", "90 a 110", "110 a 130", "130 a 150" }; }
+
+    // "128" o "150 a 180": desde (incluido) y hasta (sin incluir)
+    static std::pair<float, float> bpmLimits (const juce::String& filter)
     {
-        const char* names[] = { "Sin filtro", "Menos de 70", "70 a 90", "90 a 110", "110 a 130", "130 a 150" };
-        return tr8 (names[juce::jlimit (0, 5, range)]);
+        if (filter == "Menos de 70") return { 0.0f, 70.0f };
+        const auto from = filter.getFloatValue();
+        if (! filter.contains (" a ")) return { from, from + 1.0f };
+        const auto to = filter.fromFirstOccurrenceOf (" a ", false, false).getFloatValue();
+        return { from, bpmPresets().contains (filter) && to < 150.0f ? to : to + 0.01f };
     }
 
-    void showBpmMenu()
+    void showFilterMenu (bool notes)
     {
+        const juce::String setting = notes ? "customKeys" : "customBpm";
+        const auto fixed = notes ? juce::StringArray { "C", "D", "E", "F", "G", "A", "B" } : bpmPresets();
+        const auto own = stored (setting.toRawUTF8());
+        const auto chosen = notes ? keyFilter : bpmFilter;
+
         juce::PopupMenu m;
-        for (int i = 0; i < 6; ++i) m.addItem (i + 1, bpmName (i), true, bpmRange == i);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (bpmButton).withStandardItemHeight (32),
-                         [safe = juce::Component::SafePointer<Editor> (this)] (int result)
+        m.addItem (1, "Sin filtro", true, chosen.isEmpty());
+        for (int i = 0; i < fixed.size(); ++i) m.addItem (10 + i, fixed[i], true, chosen == fixed[i]);
+        for (int i = 0; i < own.size(); ++i) m.addItem (100 + i, own[i], true, chosen == own[i]);
+        m.addSeparator();
+        m.addItem (2, tr8 ("Agregar\xe2\x80\xa6"));
+        if (! own.isEmpty())
+        {
+            juce::PopupMenu remove;
+            for (int i = 0; i < own.size(); ++i) remove.addItem (200 + i, own[i]);
+            m.addSubMenu ("Quitar", remove);
+        }
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (notes ? keyButton : bpmButton).withStandardItemHeight (32),
+                         [safe = juce::Component::SafePointer<Editor> (this), notes, fixed, own, setting] (int result)
                          {
                              if (safe == nullptr || result < 1) return;
-                             safe->bpmRange = result - 1;
+                             auto& filter = notes ? safe->keyFilter : safe->bpmFilter;
+                             if (result == 2) { safe->askFilter (notes); return; }
+                             if (result >= 200)
+                             {
+                                 auto list = own;
+                                 if (filter == list[result - 200]) filter.clear();
+                                 list.remove (result - 200);
+                                 safe->proc.library.setSetting (setting, toVar (list));
+                             }
+                             else if (result >= 100) filter = own[result - 100];
+                             else if (result >= 10) filter = fixed[result - 10];
+                             else filter.clear();
                              safe->refresh();
                              safe->resized();
                          });
     }
 
-    void showKeyMenu()
+    // Deja el texto escrito en su forma normal, o vacio si no se entiende
+    static juce::String cleanFilter (bool notes, juce::String text)
     {
-        const juce::StringArray keys { "C", "D", "E", "F", "G", "A", "B" };
-        juce::PopupMenu m;
-        m.addItem (1, "Sin filtro", true, keyFilter.isEmpty());
-        for (int i = 0; i < keys.size(); ++i) m.addItem (i + 2, keys[i], true, keyFilter == keys[i]);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (keyButton).withStandardItemHeight (32),
-                         [safe = juce::Component::SafePointer<Editor> (this), keys] (int result)
-                         {
-                             if (safe == nullptr || result < 1) return;
-                             safe->keyFilter = result == 1 ? juce::String() : keys[result - 2];
-                             safe->refresh();
-                             safe->resized();
-                         });
+        text = text.trim();
+        if (notes)
+        {
+            text = text.removeCharacters (" ");
+            if (text.isEmpty() || ! juce::String ("ABCDEFG").containsChar (juce::CharacterFunctions::toUpperCase (text[0]))) return {};
+            auto rest = text.substring (1);
+            juce::String accidental;
+            if (rest.startsWithChar ('#') || rest.startsWithChar ('b')) { accidental = rest.substring (0, 1); rest = rest.substring (1); }
+            rest = rest.toLowerCase();
+            if (rest != "" && rest != "m" && rest != "min" && rest != "maj") return {};
+            return text.substring (0, 1).toUpperCase() + accidental + rest;
+        }
+        const auto numbers = juce::StringArray::fromTokens (text.toLowerCase().replace ("-", " ").replace (" a ", " "), " ", "");
+        juce::Array<int> values;
+        for (auto& n : numbers)
+        {
+            if (n.isEmpty()) continue;
+            if (! n.containsOnly ("0123456789") || n.getIntValue() < 1 || n.getIntValue() > 999) return {};
+            values.add (n.getIntValue());
+        }
+        if (values.size() == 1) return juce::String (values[0]);
+        if (values.size() != 2 || values[0] >= values[1]) return {};
+        return juce::String (values[0]) + " a " + juce::String (values[1]);
+    }
+
+    void askFilter (bool notes)
+    {
+        dropCards();
+        promptCard = std::make_unique<PromptCard>();
+        promptCard->title = notes ? "Agregar una nota" : "Agregar un BPM";
+        promptCard->hint = notes ? "Ejemplos: F#m, Bb, C#" : tr8 ("Ejemplos: 128  \xc2\xb7  150-180");
+        promptCard->setSize (340, 170);
+        promptCard->setCentrePosition (getLocalBounds().getCentre());
+        const auto accept = [this, notes]
+        {
+            const auto value = cleanFilter (notes, promptCard->input.getText());
+            if (value.isEmpty()) { promptCard->error = "No lo entiendo, revisa el formato"; promptCard->repaint(); return; }
+            const char* setting = notes ? "customKeys" : "customBpm";
+            auto list = stored (setting);
+            const auto fixed = notes ? juce::StringArray { "C", "D", "E", "F", "G", "A", "B" } : bpmPresets();
+            if (! fixed.contains (value)) list.addIfNotAlreadyThere (value);
+            proc.library.setSetting (setting, toVar (list));
+            (notes ? keyFilter : bpmFilter) = value;
+            closeMenus();
+            refresh();
+            resized();
+        };
+        promptCard->accept.onClick = accept;
+        promptCard->input.onReturnKey = accept;
+        promptCard->cancel.onClick = [this] { closeMenus(); };
+        promptCard->input.onEscapeKey = [this] { closeMenus(); };
+        openOverlay (*promptCard);
+        for (int delay : { 120, 350, 700 })
+            juce::Timer::callAfterDelay (delay, [safe = juce::Component::SafePointer<Editor> (this)]
+            {
+                if (safe != nullptr && safe->promptCard != nullptr && ! safe->promptCard->hasKeyboardFocus (true))
+                    safe->promptCard->input.grabKeyboardFocus();
+            });
     }
 
     bool passes (const Sample& s) const
@@ -2298,15 +3114,17 @@ private:
         if (onlyShot && ! s.type.equalsIgnoreCase ("One Shot")) return false;
         if (onlyFav && ! s.favorite) return false;
         const float bpm = s.bpm.getFloatValue();
-        if (bpmRange > 0)
+        if (bpmFilter.isNotEmpty())
         {
-            const float from[] = { 0, 0, 70, 90, 110, 130 }, to[] = { 0, 70, 90, 110, 130, 150.01f };
-            if (bpm <= 0 || bpm < from[bpmRange] || bpm >= to[bpmRange]) return false;
+            const auto limits = bpmLimits (bpmFilter);
+            if (bpm <= 0 || bpm < limits.first || bpm >= limits.second) return false;
         }
         if (keyFilter.isEmpty()) return true;
-        // La nota natural, mayor o menor: "A" incluye Am, no A#
-        const auto rest = s.key.substring (1);
-        return s.key.substring (0, 1).equalsIgnoreCase (keyFilter) && ! rest.startsWithChar ('#') && ! rest.startsWithChar ('b');
+        // Con "m" es esa nota menor exacta; sin ella, mayor o menor ("A" incluye Am, no A#)
+        if (keyFilter.length() > 1 && ! keyFilter.endsWithChar ('#') && ! keyFilter.endsWithChar ('b'))
+            return s.key.equalsIgnoreCase (keyFilter);
+        const auto rest = s.key.substring (keyFilter.length());
+        return s.key.substring (0, keyFilter.length()).equalsIgnoreCase (keyFilter) && ! rest.startsWithChar ('#') && ! rest.startsWithChar ('b');
     }
 
     void refresh()
@@ -2467,8 +3285,8 @@ private:
             safe->settingsCard.reset();
             safe->columnCard.reset();
             safe->renameCard.reset();
-            safe->title.open = false;
-            safe->title.repaint();
+            safe->shortcutCard.reset();
+            safe->promptCard.reset();
             safe->repaint();
             // El teclado vuelve a la lista, para que Ctrl+Z y las flechas sigan funcionando
             if (safe->similarTo.isEmpty()) safe->table.grabKeyboardFocus();
@@ -2488,9 +3306,7 @@ private:
 
     void showSettings()
     {
-        overlay.reset();
-        columnCard.reset();
-        renameCard.reset();
+        dropCards();
         settingsCard = std::make_unique<SettingsCard>();
         settingsCard->grouping = grouping;
         settingsCard->colour = colour;
@@ -2518,8 +3334,16 @@ private:
         {
             juce::MessageManager::callAsync ([safe]
             {
-                if (safe != nullptr) safe->showRename (safe->table.getNumSelectedRows() > 0 ? safe->selectedPaths() : juce::StringArray());
+                if (safe != nullptr) safe->showRename (safe->table.getNumSelectedRows() > 0 ? safe->selectedPaths() : juce::StringArray(), true);
             });
+        };
+        settingsCard->onShortcuts = [safe = juce::Component::SafePointer<Editor> (this)]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->showShortcuts(); });
+        };
+        settingsCard->onWrite = [safe = juce::Component::SafePointer<Editor> (this)]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->confirmWrite(); });
         };
         settingsCard->onRestore = [safe = juce::Component::SafePointer<Editor> (this)]
         {
@@ -2540,15 +3364,11 @@ private:
                         if (b->getButtonText() == "Options") b->triggerClick();
         };
         openOverlay (*settingsCard);
-        title.open = true;
-        title.repaint();
     }
 
     void showColumnMenu (int x)
     {
-        overlay.reset();
-        settingsCard.reset();
-        renameCard.reset();
+        dropCards();
         columnCard = std::make_unique<ColumnCard>();
         for (int i = 0; i < numFields; ++i) columnCard->visible[i] = columnBar.visible[i];
         columnCard->setBounds (juce::jlimit (0, getWidth() - 190, columnBar.getX() + x), columnBar.getY() + 34, 190, ColumnCard::closeAt + 50);
@@ -2578,6 +3398,9 @@ private:
     CheckLabel metaButton { "Metadatos" }, foldersButton { "Carpetas" };
     juce::Label dragHint;
     std::unique_ptr<RenameCard> renameCard;
+    std::unique_ptr<ShortcutCard> shortcutCard;
+    std::unique_ptr<PromptCard> promptCard;
+    Shortcut shortcuts[numActions];
     juce::StringArray marked, lastColoured;
     TabListener menuKeys;
     int pressedRow = -1;
@@ -2604,7 +3427,8 @@ private:
     std::vector<Row> rows;
     juce::StringArray openPacks;
     juce::String selected, similarTo, folderFilter, chipFilter, keyFilter, playingPath;
-    int bpmRange = 0, colour = 0;
+    juce::String bpmFilter;
+    int colour = 0;
     bool grouping = true, showMeta = false, dropping = false, onlyLoop = false, onlyShot = false, onlyFav = false;
 };
 } // namespace
