@@ -9,7 +9,7 @@
 - Arrastra carpetas o audios a la ventana, o usa "+ Agregar".
 - Arrastra la onda o el nombre hacia tu DAW o al Explorador.
 - Doble clic en un dato para editarlo. Clic derecho en la barra de columnas para mostrar u ocultar.
-- Clic derecho en "Sample Manager": Ajustes (packs, color, Colores, Nombres, Atajos, Audio, Restaurar, Programa).
+- Clic derecho en "Sample Manager": Ajustes (packs, color, Colores, Nombres, Colores, Atajos, Modos, Datos, Audio, Programa, Restaurar).
 - Flechas del teclado: recorrer y escuchar. Ctrl y Shift + clic: seleccionar varios.
 - Arrastra sonidos sobre una carpeta para **mover el archivo original**.
 - Clic derecho en uno o varios sonidos: abrir ubicacion, renombrar, elegir color.
@@ -31,6 +31,12 @@
 - Busquedas fijas: Kick, Snare, Timbal, Conga, Bongo, Bass, Guitar, Piano, Synth, Vocal.
 - Columnas: arrastra un titulo para moverlo, su borde para el ancho; doble clic vuelve a lo normal.
 - B oculta las busquedas y Similares; P oculta el reproductor.
+
+- Ajustes > Modos: "Modo Completo" (todo) o "Modo Daw" (ventana angosta: favorito, onda y nombre, 5 busquedas y reproductor). El lapiz cambia el nombre. El .exe y el VST3 recuerdan cada uno su modo.
+- Doble clic en la onda: colores. Doble clic en un dato (tambien Tipo): escribir.
+- Clic derecho sobre un dato: sugerencias, Eliminar y Agregar. Se ordenan en Ajustes > Datos; con "Recientes" sale primero lo ultimo que usaste.
+- D despliega o cierra el pack seleccionado (se cambia en Atajos).
+- Programa > Guardar Default: el programa se abrira siempre asi; lo que cambies despues se pierde al cerrar si no vuelves a guardarlo.
 
 ## Metadatos en los archivos
 - Lo que edites (Nombre, Autor, BPM, Nota, Tipo, Comentario, Etiqueta y color) se escribe como ID3v2 dentro

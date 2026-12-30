@@ -468,6 +468,30 @@ void Library::load()
     if (auto* a = json["files"].getArray()) for (auto& v : *a) looseFiles.add (v.toString());
     if (json["edits"].isObject()) edits = json["edits"];
     if (json["settings"].isObject()) settings = json["settings"];
+
+    // Con un Default guardado, el programa se abre tal como se guardo (los recientes siguen)
+    const auto saved = defaultSettings();
+    if (auto* wanted = saved.getDynamicObject())
+    {
+        for (auto& property : settings.getDynamicObject()->getProperties())
+            if (property.name.toString().startsWith ("recent_")) wanted->setProperty (property.name, property.value);
+        settings = saved;
+    }
+}
+
+juce::var Library::defaultSettings() const
+{
+    const auto preset = juce::JSON::parse (store.getSiblingFile ("default.smpreset"));
+    return preset["settings"].isObject() ? preset["settings"].clone() : juce::var();
+}
+
+bool Library::saveDefault() const
+{
+    auto preset = makeObject();
+    preset.getDynamicObject()->setProperty ("sampleManagerPreset", 1);
+    preset.getDynamicObject()->setProperty ("settings", exportSettings());
+    store.getParentDirectory().createDirectory();
+    return store.getSiblingFile ("default.smpreset").replaceWithText (juce::JSON::toString (preset));
 }
 
 void Library::save() const

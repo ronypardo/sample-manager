@@ -39,6 +39,9 @@ public:
     // Los ajustes completos, para guardar y cargar presets
     juce::var exportSettings() const;
     void importSettings (const juce::var& values);
+    // La configuracion con la que se abre el programa (Guardar Default)
+    bool saveDefault() const;
+    juce::var defaultSettings() const;
 
     bool canUndo() const { return ! undoStack.empty(); }
     bool undo (int& failed) { return step (undoStack, redoStack, failed); }
