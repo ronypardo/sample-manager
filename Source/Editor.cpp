@@ -2950,12 +2950,12 @@ public:
         };
         addAndMakeVisible (playButton);
 
-        folderModel.onPick = [this] (int row)
+        folderModel.onPick = [this, weak = juce::Component::SafePointer<Editor> (this)] (int row)
         {
             folderModel.chosen = row;
             folderFilter = row == 0 ? juce::String() : folderModel.folders[row - 1];
             if (dawPanel == 1)
-                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this)]
+                juce::MessageManager::callAsync ([safe = weak]
                 {
                     if (safe != nullptr && safe->dawPanel == 1) safe->toggleDawPanel (1);
                 });
@@ -5506,10 +5506,10 @@ private:
             columnCard->count = 1;
             columnCard->visible[0] = columnBar.layout.splitName;
             columnCard->panels = true;
-            columnCard->onPanel = [this] (int which)
+            columnCard->onPanel = [this, weak = juce::Component::SafePointer<Editor> (this)] (int which)
             {
                 closeMenus();
-                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this), which]
+                juce::MessageManager::callAsync ([safe = weak, which]
                 {
                     if (safe != nullptr) safe->toggleDawPanel (which);
                 });
