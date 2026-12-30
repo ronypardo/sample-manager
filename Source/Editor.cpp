@@ -3366,7 +3366,7 @@ public:
         promptCard->hint = tr8 ("Queda en las sugerencias y se pone en la selecci\xc3\xb3n");
         promptCard->setSize (360, 170);
         promptCard->setCentrePosition (getLocalBounds().getCentre());
-        const auto accept = [this, paths, field]
+        const auto accept = [this, paths, field, self = juce::Component::SafePointer<Editor> (this)]
         {
             const auto value = promptCard->input.getText().trim().removeCharacters ("\t");
             if (value.isEmpty()) return;
@@ -3374,7 +3374,7 @@ public:
             list.addIfNotAlreadyThere (value, true);
             storeSuggestions (field, list);
             setFieldLater (paths, fieldKeys[field], value);
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this)] { if (safe != nullptr) safe->closeMenus(); });
+            juce::MessageManager::callAsync ([self] { if (self != nullptr) self->closeMenus(); });
         };
         promptCard->accept.onClick = accept;
         promptCard->input.onReturnKey = accept;
