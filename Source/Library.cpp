@@ -898,6 +898,7 @@ Library::State Library::capture() const
 {
     const juce::ScopedLock sl (lock);
     return { edits.clone(), settings.getProperty ("searches", {}).clone(), settings.getProperty ("hiddenTags", {}).clone(),
+             settings.getProperty ("searchesDaw", {}).clone(), settings.getProperty ("hiddenTagsDaw", {}).clone(),
              folders, looseFiles, {}, {} };
 }
 
@@ -1046,6 +1047,8 @@ bool Library::step (std::vector<State>& from, std::vector<State>& to, int& faile
         }
         settings.getDynamicObject()->setProperty ("searches", target.searches.clone());
         settings.getDynamicObject()->setProperty ("hiddenTags", target.hiddenTags.clone());
+        settings.getDynamicObject()->setProperty ("searchesDaw", target.searchesDaw.clone());
+        settings.getDynamicObject()->setProperty ("hiddenTagsDaw", target.hiddenTagsDaw.clone());
         folders = target.folders;
         looseFiles = target.looseFiles;
         for (auto& m : back)

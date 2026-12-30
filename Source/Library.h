@@ -78,7 +78,7 @@ private:
     // Estado anterior a una accion, para Ctrl+Z
     struct State
     {
-        juce::var edits, searches, hiddenTags;
+        juce::var edits, searches, hiddenTags, searchesDaw, hiddenTagsDaw;
         juce::StringArray folders, looseFiles;
         std::vector<FileMove> moves;   // los movimientos que se hicieron al salir de este estado
         std::vector<TagWrite> tags;    // tramas tal como estaban en este estado
