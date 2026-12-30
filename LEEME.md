@@ -9,7 +9,7 @@
 - Arrastra carpetas o audios a la ventana, o usa "+ Agregar".
 - Arrastra la onda o el nombre hacia tu DAW o al Explorador.
 - Doble clic en un dato para editarlo. Clic derecho en la barra de columnas para mostrar u ocultar.
-- Clic derecho en "Sample Manager": Ajustes (packs, color, Nombres, Colores, Atajos, Modos, Datos, Audio, Programa, Restaurar).
+- Clic derecho en "Sample Manager": Ajustes (Agrupar packs, Ocultar productor, color, Nombres, Colores, Atajos, Modos, Datos, Audio, Programa, Restaurar).
 - Flechas del teclado: recorrer y escuchar. Ctrl y Shift + clic: seleccionar varios.
 - Arrastra sonidos sobre una carpeta para **mover el archivo original**.
 - Clic derecho en uno o varios sonidos: abrir ubicacion, renombrar, elegir color.
@@ -38,6 +38,15 @@
 - Doble clic en la onda: colores. Doble clic en un dato (tambien Tipo): escribir.
 - Clic derecho sobre un dato: sugerencias y Agregar (clic derecho sobre una sugerencia muestra su X). Vale en todo el espacio del dato. Se ordenan en Ajustes > Datos arrastrando; con "Recientes" sale primero lo ultimo que usaste.
 - D despliega o cierra el pack seleccionado (se cambia en Atajos).
+- Supr: pregunta antes de borrar el archivo original; se envia a la Papelera.
+- TAB + flecha abajo/arriba: la misma casilla del sonido de abajo / arriba.
+- Quitar una carpeta saca sus sonidos de "Todos" (los archivos no se borran).
+- Bajo el reproductor sale el formato del audio (Wav, 44.1 kHz, 24 bit, Estereo). I lo muestra u oculta.
+- Ajustes > "Ocultar productor": esconde la primera palabra del nombre y reordena; el archivo no cambia y el buscador sigue encontrandolo.
+- Ajustes > Nombres: "Numerar 01, 02, 03" o "Numerar ¹, ², ³" (tambien como opciones + 01,02,03 y + ¹,²,³).
+- En Modo Daw, C y M (o clic derecho en los titulos) abren Carpetas y Datos sobre la ventana.
+- El ancho de la estrella, Sonido y Nombre tambien se arrastra.
+- Programa > Guardar Preset: guarda ajustes, atajos, etiquetas, busquedas, sugerencias, modo, carpetas y datos. Al cargarlo se suma a lo que ya tienes.
 - Programa > Guardar Default: el programa se abrira siempre asi; lo que cambies despues se pierde al cerrar si no vuelves a guardarlo.
 
 ## Datos en los archivos

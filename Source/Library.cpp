@@ -539,6 +539,35 @@ void Library::removeFolder (const juce::String& path)
     {
         const juce::ScopedLock sl (lock);
         folders.removeString (path);
+        // Lo que habia dentro sale ya de la lista, salvo lo que tambien este en otra carpeta agregada
+        const juce::File gone (path);
+        auto inGone = [this, &gone] (const juce::File& f)
+        {
+            if (! f.isAChildOf (gone)) return false;
+            for (auto& other : folders)
+                if (f.isAChildOf (juce::File (other))) return false;
+            return true;
+        };
+        for (int i = looseFiles.size(); --i >= 0;)
+            if (inGone (juce::File (looseFiles[i]))) looseFiles.remove (i);
+        samples.erase (std::remove_if (samples.begin(), samples.end(), [&inGone] (const Sample& s) { return inGone (s.file); }), samples.end());
+    }
+    save();
+    startThread();
+    sendChangeMessage();
+}
+
+void Library::trashFiles (const juce::StringArray& paths, int& failed)
+{
+    stopThread (10000);
+    failed = 0;
+    for (auto& p : paths)
+    {
+        const juce::File file (p);
+        if (file.existsAsFile() && ! file.moveToTrash()) { ++failed; continue; }
+        const juce::ScopedLock sl (lock);
+        looseFiles.removeString (p);
+        samples.erase (std::remove_if (samples.begin(), samples.end(), [&file] (const Sample& s) { return s.file == file; }), samples.end());
     }
     save();
     startThread();
@@ -570,6 +599,21 @@ Sample Library::analyse (const juce::File& file)
     if (r == nullptr || r->sampleRate <= 0 || r->lengthInSamples <= 0) { readMetadata (s); return s; }
     s.rate = r->sampleRate;
     s.channels = (int) r->numChannels;
+    s.bits = (int) r->bitsPerSample;
+    s.floating = r->usesFloatingPointData;
+    if (s.format == "MP3" || s.format == "OGG")
+    {
+        // media del archivo sin la etiqueta ID3 (la caratula no cuenta)
+        auto size = file.getSize();
+        juce::FileInputStream in (file);
+        juce::uint8 head[10] = {};
+        if (in.openedOk() && in.read (head, 10) == 10 && head[0] == 'I' && head[1] == 'D' && head[2] == '3')
+            size -= 10 + ((head[6] & 127) << 21 | (head[7] & 127) << 14 | (head[8] & 127) << 7 | (head[9] & 127));
+        const int measured = juce::roundToInt ((double) size * 8.0 / s.seconds / 1000.0);
+        s.kbps = measured;
+        for (int standard : { 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 })
+            if (std::abs (measured - standard) * 33 <= standard) { s.kbps = standard; break; }
+    }
     s.seconds = (double) r->lengthInSamples / r->sampleRate;
 
     const int bins = 200;
@@ -892,6 +936,38 @@ void Library::importSettings (const juce::var& values)
         settings = values.isObject() ? values.clone() : makeObject();
     }
     save();
+}
+
+juce::var Library::exportData() const
+{
+    const juce::ScopedLock sl (lock);
+    auto data = makeObject();
+    juce::Array<juce::var> f, l;
+    for (auto& s : folders) f.add (s);
+    for (auto& s : looseFiles) l.add (s);
+    data.getDynamicObject()->setProperty ("folders", f);
+    data.getDynamicObject()->setProperty ("files", l);
+    data.getDynamicObject()->setProperty ("edits", edits.clone());
+    return data;
+}
+
+// Se suma a lo que ya hay: nada se quita, y donde coinciden manda el preset
+void Library::importData (const juce::var& data)
+{
+    if (! data.isObject()) return;
+    stopThread (10000);
+    {
+        const juce::ScopedLock sl (lock);
+        remember (capture());
+        if (auto* a = data["folders"].getArray()) for (auto& v : *a) if (juce::File (v.toString()).isDirectory()) folders.addIfNotAlreadyThere (v.toString());
+        if (auto* a = data["files"].getArray()) for (auto& v : *a) if (juce::File (v.toString()).existsAsFile()) looseFiles.addIfNotAlreadyThere (v.toString());
+        if (auto* saved = data["edits"].getDynamicObject())
+            for (auto& p : saved->getProperties()) edits.getDynamicObject()->setProperty (p.name, p.value.clone());
+        samples.clear();
+    }
+    save();
+    startThread();
+    sendChangeMessage();
 }
 
 Library::State Library::capture() const

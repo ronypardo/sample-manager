@@ -7,10 +7,12 @@ inline juce::String tr8 (const char* s) { return juce::String::fromUTF8 (s); }
 struct Sample
 {
     juce::File file;
+    juce::String shown;   // el nombre que se ve (puede ir sin el productor)
     juce::String name, author, bpm, key, type, comment, tag, image, color, format;
     bool loop = false, favorite = false;
     double seconds = 0, rate = 0;
-    int channels = 0;
+    int channels = 0, bits = 0, kbps = 0;
+    bool floating = false;
     std::vector<float> peaks;      // forma de onda real del archivo
     std::array<float, 20> features {};  // para "sonidos similares"
     juce::Image art;               // caratula incrustada en ID3 (APIC)
@@ -27,6 +29,10 @@ public:
 
     void addPaths (const juce::StringArray& paths);
     void removeFolder (const juce::String& path);
+    // Vuelve a mirar que archivos hay en el disco
+    void refreshFolders() { rescan(); }
+    // Manda los archivos ORIGINALES a la Papelera
+    void trashFiles (const juce::StringArray& paths, int& failed);
     // Un cambio de un dato de un sonido. Todos los cambios de una llamada se deshacen juntos.
     struct Change { juce::String path, field; juce::var value; };
     // Devuelve cuantos archivos no se pudieron escribir (los datos quedan igualmente en el programa).
@@ -39,6 +45,9 @@ public:
     // Los ajustes completos, para guardar y cargar presets
     juce::var exportSettings() const;
     void importSettings (const juce::var& values);
+    // Carpetas, audios sueltos y los datos de cada sonido (etiquetas, favoritos, colores...)
+    juce::var exportData() const;
+    void importData (const juce::var& data);
     // La configuracion con la que se abre el programa (Guardar Default)
     bool saveDefault() const;
     juce::var defaultSettings() const;
