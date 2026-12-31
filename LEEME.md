@@ -46,6 +46,13 @@
 - Ajustes > Nombres: "Numerar 01, 02, 03" o "Numerar ¹, ², ³" (tambien como opciones + 01,02,03 y + ¹,²,³).
 - En Modo Daw, C y M (o clic derecho en los titulos) abren Carpetas y Datos sobre la ventana.
 - El ancho de la estrella, Sonido y Nombre tambien se arrastra.
+- Ctrl+Z tambien recupera los archivos borrados con Supr (mientras no cierres el programa; siempre quedan en la Papelera).
+- Carpetas: el icono de la esquina (o F5) las actualiza. Doble clic muestra u oculta las de dentro. Clic derecho: Nueva carpeta,
+  Cambiar nombre, Abrir ubicacion, Quitar carpeta (Supr tambien la quita, sin borrar nada). Arrastra una sobre otra para moverla.
+- En un pack, flecha derecha / izquierda recorre y reproduce sus sonidos.
+- Renombrar: la tecla | (o el boton Escuchar) reproduce uno tras otro los elegidos.
+  Las opciones de numeros se ponen donde esta el cursor: "Roland Tom {sup}Hi".
+- Con 3 o mas seleccionados se ve cuantos son.
 - Programa > Guardar Preset: guarda ajustes, atajos, etiquetas, busquedas, sugerencias, modo, carpetas y datos. Al cargarlo se suma a lo que ya tienes.
 - Programa > Guardar Default: el programa se abrira siempre asi; lo que cambies despues se pierde al cerrar si no vuelves a guardarlo.
 

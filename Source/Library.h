@@ -4,6 +4,15 @@
 
 inline juce::String tr8 (const char* s) { return juce::String::fromUTF8 (s); }
 
+// Para ordenar: los superindices (¹²³) cuentan como numeros normales
+inline juce::String sortName (juce::String s)
+{
+    const juce::juce_wchar digits[] = { 0x2070, 0xb9, 0xb2, 0xb3, 0x2074, 0x2075, 0x2076, 0x2077, 0x2078, 0x2079 };
+    for (int d = 0; d < 10; ++d)
+        s = s.replace (juce::String::charToString (digits[d]), juce::String (d));
+    return s;
+}
+
 struct Sample
 {
     juce::File file;
@@ -28,7 +37,11 @@ public:
     ~Library() override;
 
     void addPaths (const juce::StringArray& paths);
+    // Quita una carpeta (o subcarpeta) de la lista, sin borrar nada del disco
     void removeFolder (const juce::String& path);
+    // Renombra o mueve la carpeta ORIGINAL, conservando los datos de sus sonidos
+    bool moveFolder (const juce::File& from, const juce::File& to);
+    juce::StringArray getExcluded() const;
     // Vuelve a mirar que archivos hay en el disco
     void refreshFolders() { rescan(); }
     // Manda los archivos ORIGINALES a la Papelera
@@ -88,11 +101,18 @@ private:
     struct State
     {
         juce::var edits, searches, hiddenTags, searchesDaw, hiddenTagsDaw;
-        juce::StringArray folders, looseFiles;
+        juce::StringArray folders, looseFiles, excluded;
+        std::vector<FileMove> dirs;                        // carpetas movidas al salir de este estado
+        std::vector<FileMove> removed;                     // borrados: { original, copia de seguridad }
+        bool removeAgain = false;                          // en Rehacer: volver a borrarlos
         std::vector<FileMove> moves;   // los movimientos que se hicieron al salir de este estado
         std::vector<TagWrite> tags;    // tramas tal como estaban en este estado
     };
     State capture() const;
+    bool moveDirectory (const juce::File& from, const juce::File& to);
+    void remap (const juce::File& from, const juce::File& to);   // con el candado cogido
+    void followRenamed();
+    void rememberDirectories();
     void remember (State);
     bool step (std::vector<State>& from, std::vector<State>& to, int& failed);
     std::vector<FileMove> moveOnDisk (const std::vector<FileMove>&, int& failed);
@@ -105,7 +125,8 @@ private:
 
     mutable juce::CriticalSection lock;
     std::vector<Sample> samples;
-    juce::StringArray folders, looseFiles;
+    juce::StringArray folders, looseFiles, excluded;
+    std::map<juce::String, juce::String> dirIds;   // carpeta -> identificador en el disco
     juce::var edits, settings;
-    juce::File store;
+    juce::File store, backups;
 };

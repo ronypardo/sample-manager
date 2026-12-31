@@ -455,17 +455,30 @@ Library::Library() : juce::Thread ("Sample scan")
     settings = makeObject();
     store = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                 .getChildFile ("SampleManager").getChildFile ("library.json");
+    // Copias de lo borrado, para Ctrl+Z (una carpeta por cada vez que se abre el programa)
+    const auto copies = store.getSiblingFile ("deleted");
+    for (auto& old : copies.findChildFiles (juce::File::findDirectories, false))
+        if (juce::Time::getCurrentTime() - old.getLastModificationTime() > juce::RelativeTime::days (3)) old.deleteRecursively();
+    backups = copies.getChildFile (juce::Uuid().toString());
     load();
     rescan();
 }
 
-Library::~Library() { stopThread (10000); }
+Library::~Library()
+{
+    stopThread (10000);
+    backups.deleteRecursively();
+}
 
 void Library::load()
 {
     auto json = juce::JSON::parse (store);
     if (auto* a = json["folders"].getArray()) for (auto& v : *a) folders.add (v.toString());
     if (auto* a = json["files"].getArray()) for (auto& v : *a) looseFiles.add (v.toString());
+    if (auto* a = json["excluded"].getArray()) for (auto& v : *a) excluded.add (v.toString());
+    if (auto* a = json["dirs"].getArray())
+        for (auto& v : *a)
+            dirIds[v.toString().fromFirstOccurrenceOf ("\t", false, false)] = v.toString().upToFirstOccurrenceOf ("\t", false, false);
     if (json["edits"].isObject()) edits = json["edits"];
     if (json["settings"].isObject()) settings = json["settings"];
 
@@ -503,6 +516,11 @@ void Library::save() const
     for (auto& s : looseFiles) l.add (s);
     root.getDynamicObject()->setProperty ("folders", f);
     root.getDynamicObject()->setProperty ("files", l);
+    juce::Array<juce::var> x, d;
+    for (auto& s : excluded) x.add (s);
+    for (auto& entry : dirIds) d.add (entry.second + "\t" + entry.first);
+    root.getDynamicObject()->setProperty ("excluded", x);
+    root.getDynamicObject()->setProperty ("dirs", d);
     root.getDynamicObject()->setProperty ("edits", edits);
     root.getDynamicObject()->setProperty ("settings", settings);
     store.getParentDirectory().createDirectory();
@@ -524,7 +542,13 @@ void Library::addPaths (const juce::StringArray& paths)
         for (auto& p : paths)
         {
             juce::File f (p);
-            if (f.isDirectory()) changed = folders.addIfNotAlreadyThere (p) || changed;
+            if (f.isDirectory())
+            {
+                changed = folders.addIfNotAlreadyThere (p) || changed;
+                // Al volver a agregarla regresan las subcarpetas que se habian quitado
+                for (int i = excluded.size(); --i >= 0;)
+                    if (juce::File (excluded[i]) == f || juce::File (excluded[i]).isAChildOf (f)) { excluded.remove (i); changed = true; }
+            }
             else if (f.existsAsFile() && f.hasFileExtension ("wav;mp3;aif;aiff;flac;ogg"))
                 changed = looseFiles.addIfNotAlreadyThere (p) || changed;
         }
@@ -539,13 +563,15 @@ void Library::removeFolder (const juce::String& path)
     {
         const juce::ScopedLock sl (lock);
         folders.removeString (path);
-        // Lo que habia dentro sale ya de la lista, salvo lo que tambien este en otra carpeta agregada
         const juce::File gone (path);
+        for (auto& other : folders)
+            if (gone.isAChildOf (juce::File (other))) { excluded.addIfNotAlreadyThere (path); break; }
+        // Lo que habia dentro sale ya de la lista, salvo lo que este en una carpeta agregada aparte
         auto inGone = [this, &gone] (const juce::File& f)
         {
             if (! f.isAChildOf (gone)) return false;
             for (auto& other : folders)
-                if (f.isAChildOf (juce::File (other))) return false;
+                if (juce::File (other).isAChildOf (gone) && f.isAChildOf (juce::File (other))) return false;
             return true;
         };
         for (int i = looseFiles.size(); --i >= 0;)
@@ -557,18 +583,173 @@ void Library::removeFolder (const juce::String& path)
     sendChangeMessage();
 }
 
+juce::StringArray Library::getExcluded() const
+{
+    const juce::ScopedLock sl (lock);
+    return excluded;
+}
+
+namespace
+{
+juce::Identifier idFor (const juce::String& path);
+juce::String movedPath (const juce::String& path, const juce::File& from, const juce::File& to)
+{
+    const juce::File file (path);
+    if (file == from) return to.getFullPathName();
+    if (file.isAChildOf (from)) return to.getFullPathName() + path.substring (from.getFullPathName().length());
+    return path;
+}
+}
+
+// En el disco; si solo cambian mayusculas, pasa por un nombre temporal
+bool Library::moveDirectory (const juce::File& from, const juce::File& to)
+{
+    if (! from.isDirectory() || to.isAChildOf (from)) return false;
+    if (from == to)
+    {
+        const auto temp = from.getSiblingFile ("~sm-" + from.getFileName()).getNonexistentSibling();
+        if (! from.moveFileTo (temp)) return false;
+        if (temp.moveFileTo (to)) return true;
+        temp.moveFileTo (from);
+        return false;
+    }
+    if (to.exists()) return false;
+    return from.moveFileTo (to);
+}
+
+bool Library::moveFolder (const juce::File& from, const juce::File& to)
+{
+    stopThread (10000);
+    auto before = capture();
+    const bool ok = from.getFullPathName() != to.getFullPathName() && moveDirectory (from, to);
+    if (ok)
+    {
+        const juce::ScopedLock sl (lock);
+        remap (from, to);
+        // Una carpeta agregada que queda dentro de otra ya no hace falta repetirla
+        for (int i = folders.size(); --i >= 0;)
+            if (juce::File (folders[i]) == to)
+                for (int k = 0; k < folders.size(); ++k)
+                    if (k != i && to.isAChildOf (juce::File (folders[k]))) { folders.remove (i); break; }
+        before.dirs.push_back ({ from, to });
+        remember (std::move (before));
+    }
+    save();
+    startThread();
+    sendChangeMessage();
+    return ok;
+}
+
+// La carpeta "from" ahora se llama "to": sus sonidos conservan favoritos, colores y datos
+void Library::remap (const juce::File& from, const juce::File& to)
+{
+    for (auto* list : { &folders, &excluded, &looseFiles })
+        for (int i = 0; i < list->size(); ++i)
+            list->set (i, movedPath ((*list)[i], from, to));
+
+    std::map<juce::String, juce::String> ids;
+    for (auto& entry : dirIds) ids[movedPath (entry.first, from, to)] = entry.second;
+    dirIds = std::move (ids);
+
+    for (const auto& entry : juce::RangedDirectoryIterator (to, true, "*", juce::File::findFiles))
+    {
+        const auto now = entry.getFile().getFullPathName();
+        const auto old = from.getFullPathName() + now.substring (to.getFullPathName().length());
+        const auto saved = edits.getProperty (idFor (old), {});
+        if (! saved.isObject()) continue;
+        edits.getDynamicObject()->setProperty (idFor (now), saved.clone());
+        edits.getDynamicObject()->removeProperty (idFor (old));
+    }
+    for (auto& s : samples)
+        s.file = juce::File (movedPath (s.file.getFullPathName(), from, to));
+}
+
+// Carpetas que cambiaron de nombre con el programa cerrado (o desde el Explorador)
+void Library::followRenamed()
+{
+    for (bool again = true; again && ! threadShouldExit();)
+    {
+        again = false;
+        std::map<juce::String, juce::String> known;
+        {
+            const juce::ScopedLock sl (lock);
+            known = dirIds;
+        }
+        for (auto& entry : known)
+        {
+            const juce::File old (entry.first);
+            if (old.isDirectory() || ! old.getParentDirectory().isDirectory() || entry.second == "0") continue;
+            for (auto& candidate : old.getParentDirectory().findChildFiles (juce::File::findDirectories, false))
+                if (known.count (candidate.getFullPathName()) == 0 && juce::String (candidate.getFileIdentifier()) == entry.second)
+                {
+                    {
+                        const juce::ScopedLock sl (lock);
+                        remap (old, candidate);
+                    }
+                    save();
+                    again = true;
+                    break;
+                }
+            if (again) break;
+        }
+    }
+}
+
+void Library::rememberDirectories()
+{
+    juce::StringArray roots;
+    {
+        const juce::ScopedLock sl (lock);
+        roots = folders;
+    }
+    std::map<juce::String, juce::String> found;
+    for (auto& r : roots)
+    {
+        const juce::File root (r);
+        if (! root.isDirectory()) continue;
+        found[r] = juce::String (root.getFileIdentifier());
+        for (const auto& entry : juce::RangedDirectoryIterator (root, true, "*", juce::File::findDirectories))
+        {
+            if (threadShouldExit()) return;
+            found[entry.getFile().getFullPathName()] = juce::String (entry.getFile().getFileIdentifier());
+        }
+    }
+    bool changed = false;
+    {
+        const juce::ScopedLock sl (lock);
+        // Lo de un disco desconectado no se olvida
+        for (auto& entry : dirIds)
+            for (auto& r : roots)
+                if (! juce::File (r).isDirectory() && (entry.first == r || juce::File (entry.first).isAChildOf (juce::File (r))))
+                    found[entry.first] = entry.second;
+        changed = found != dirIds;
+        dirIds = std::move (found);
+    }
+    if (changed) save();
+}
+
 void Library::trashFiles (const juce::StringArray& paths, int& failed)
 {
     stopThread (10000);
     failed = 0;
+    auto before = capture();
     for (auto& p : paths)
     {
         const juce::File file (p);
-        if (file.existsAsFile() && ! file.moveToTrash()) { ++failed; continue; }
+        if (file.existsAsFile())
+        {
+            // Antes se guarda una copia: con Ctrl+Z vuelve a su sitio
+            const auto copy = backups.getChildFile (juce::Uuid().toString() + file.getFileExtension());
+            backups.createDirectory();
+            if (! file.copyFileTo (copy)) { ++failed; continue; }
+            if (! file.moveToTrash()) { copy.deleteFile(); ++failed; continue; }
+            before.removed.push_back ({ file, copy });
+        }
         const juce::ScopedLock sl (lock);
         looseFiles.removeString (p);
         samples.erase (std::remove_if (samples.begin(), samples.end(), [&file] (const Sample& s) { return s.file == file; }), samples.end());
     }
+    if (! before.removed.empty()) remember (std::move (before));
     save();
     startThread();
     sendChangeMessage();
@@ -672,18 +853,38 @@ void Library::applyEdits (Sample& s) const
 
 void Library::run()
 {
+    followRenamed();
+
     juce::Array<juce::File> files;
-    juce::StringArray dirs, loose;
+    juce::StringArray dirs, loose, hidden;
     {
         const juce::ScopedLock sl (lock);
         dirs = folders;
         loose = looseFiles;
+        hidden = excluded;
     }
+    // Quitada: dentro de una subcarpeta excluida (salvo que ahi se haya agregado otra carpeta)
+    auto isHidden = [&dirs, &hidden] (const juce::File& f)
+    {
+        for (auto& x : hidden)
+        {
+            const juce::File gone (x);
+            if (! f.isAChildOf (gone)) continue;
+            bool kept = false;
+            for (auto& d : dirs)
+            {
+                const juce::File root (d);
+                kept = kept || ((root == gone || root.isAChildOf (gone)) && f.isAChildOf (root));
+            }
+            if (! kept) return true;
+        }
+        return false;
+    };
     for (auto& d : dirs)
         for (const auto& entry : juce::RangedDirectoryIterator (juce::File (d), true, audioPattern, juce::File::findFiles))
         {
             if (threadShouldExit()) return;
-            files.addIfNotAlreadyThere (entry.getFile());
+            if (! isHidden (entry.getFile())) files.addIfNotAlreadyThere (entry.getFile());
         }
     for (auto& p : loose)
         if (juce::File (p).existsAsFile()) files.addIfNotAlreadyThere (juce::File (p));
@@ -714,18 +915,19 @@ void Library::run()
     }
     if (threadShouldExit()) return;
     std::sort (result.begin(), result.end(), [] (const Sample& a, const Sample& b)
-               { return a.file.getFileName().compareNatural (b.file.getFileName()) < 0; });
+               { return sortName (a.file.getFileName()).compareNatural (sortName (b.file.getFileName())) < 0; });
     {
         const juce::ScopedLock sl (lock);
         samples = std::move (result);
     }
     sendChangeMessage();
+    rememberDirectories();
 }
 
 namespace
 {
 juce::Identifier idFor (const juce::String& path) { return juce::Identifier ("f" + juce::String::toHexString (path.hashCode64())); }
-bool byFileName (const Sample& a, const Sample& b) { return a.file.getFileName().compareNatural (b.file.getFileName()) < 0; }
+bool byFileName (const Sample& a, const Sample& b) { return sortName (a.file.getFileName()).compareNatural (sortName (b.file.getFileName())) < 0; }
 }
 
 void Library::refreshSample (const juce::String& path)
@@ -947,6 +1149,9 @@ juce::var Library::exportData() const
     for (auto& s : looseFiles) l.add (s);
     data.getDynamicObject()->setProperty ("folders", f);
     data.getDynamicObject()->setProperty ("files", l);
+    juce::Array<juce::var> x;
+    for (auto& s : excluded) x.add (s);
+    data.getDynamicObject()->setProperty ("excluded", x);
     data.getDynamicObject()->setProperty ("edits", edits.clone());
     return data;
 }
@@ -961,6 +1166,7 @@ void Library::importData (const juce::var& data)
         remember (capture());
         if (auto* a = data["folders"].getArray()) for (auto& v : *a) if (juce::File (v.toString()).isDirectory()) folders.addIfNotAlreadyThere (v.toString());
         if (auto* a = data["files"].getArray()) for (auto& v : *a) if (juce::File (v.toString()).existsAsFile()) looseFiles.addIfNotAlreadyThere (v.toString());
+        if (auto* a = data["excluded"].getArray()) for (auto& v : *a) excluded.addIfNotAlreadyThere (v.toString());
         if (auto* saved = data["edits"].getDynamicObject())
             for (auto& p : saved->getProperties()) edits.getDynamicObject()->setProperty (p.name, p.value.clone());
         samples.clear();
@@ -975,7 +1181,7 @@ Library::State Library::capture() const
     const juce::ScopedLock sl (lock);
     return { edits.clone(), settings.getProperty ("searches", {}).clone(), settings.getProperty ("hiddenTags", {}).clone(),
              settings.getProperty ("searchesDaw", {}).clone(), settings.getProperty ("hiddenTagsDaw", {}).clone(),
-             folders, looseFiles, {}, {} };
+             folders, looseFiles, excluded, {}, {}, false, {}, {} };
 }
 
 void Library::remember (State state)
@@ -1108,6 +1314,25 @@ bool Library::step (std::vector<State>& from, std::vector<State>& to, int& faile
     for (auto& m : target.moves) back.push_back ({ m.to, m.from });
     current.moves = moveOnDisk (back, failed);
 
+    // Carpetas renombradas o movidas: vuelven a como estaban
+    for (auto& m : target.dirs)
+    {
+        if (moveDirectory (m.to, m.from)) current.dirs.push_back ({ m.to, m.from });
+        else ++failed;
+    }
+    // Archivos borrados: regresan desde la copia (o se vuelven a borrar)
+    for (auto& r : target.removed)
+    {
+        if (target.removeAgain) { if (r.from.existsAsFile() && ! r.from.moveToTrash()) ++failed; }
+        else
+        {
+            r.from.getParentDirectory().createDirectory();
+            if (r.from.exists() || ! r.to.copyFileTo (r.from)) ++failed;
+        }
+    }
+    current.removed = target.removed;
+    current.removeAgain = ! target.removeAgain;
+
     {
         const juce::ScopedLock sl (lock);
         edits = target.edits.clone();
@@ -1125,7 +1350,15 @@ bool Library::step (std::vector<State>& from, std::vector<State>& to, int& faile
         settings.getDynamicObject()->setProperty ("hiddenTags", target.hiddenTags.clone());
         settings.getDynamicObject()->setProperty ("searchesDaw", target.searchesDaw.clone());
         settings.getDynamicObject()->setProperty ("hiddenTagsDaw", target.hiddenTagsDaw.clone());
+        for (auto& m : current.dirs)
+        {
+            auto ids = dirIds;
+            dirIds.clear();
+            for (auto& entry : ids) dirIds[movedPath (entry.first, m.from, m.to)] = entry.second;
+            for (auto& s : samples) s.file = juce::File (movedPath (s.file.getFullPathName(), m.from, m.to));
+        }
         folders = target.folders;
+        excluded = target.excluded;
         looseFiles = target.looseFiles;
         for (auto& m : back)
         {
