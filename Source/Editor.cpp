@@ -139,6 +139,30 @@ bool matchesChip (const Sample& s, const juce::String& chip)
 
 const juce::uint32 palette[9] = { 0xff8e3f8a, 0xffb34a2c, 0xff3c7d1f, 0xff2f7a5c, 0xff3d5f9e, 0xff66449e, 0xff8a5a00, 0xff1f7478, 0xffa33b5c };
 
+// ---------- los nueve colores, para ver solo los sonidos de uno ----------
+struct ColourDots : juce::Component
+{
+    static constexpr int step = 29, wide = step * 9;
+    int chosen = -1;
+    std::function<void (int)> onPick;
+    ColourDots() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics& g) override
+    {
+        for (int i = 0; i < 9; ++i)
+        {
+            const juce::Rectangle<float> area ((float) (i * step) + 2.0f, ((float) getHeight() - 25.0f) * 0.5f, 25.0f, 25.0f);
+            g.setColour (juce::Colour (palette[i]));
+            g.fillEllipse (area.reduced (2.0f));
+            g.setColour (juce::Colours::white.withAlpha (i == chosen ? 1.0f : 0.35f));
+            g.drawEllipse (area.reduced (i == chosen ? 0.5f : 2.0f), i == chosen ? 2.5f : 1.0f);
+        }
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (onPick && getLocalBounds().contains (e.getPosition())) onPick (juce::jlimit (0, 8, e.x / step));
+    }
+};
+
 // "none" = sin color (gris neutro)
 const juce::uint32 noColour = 0xff474c58;
 
@@ -170,7 +194,7 @@ juce::Colour colourFor (const Sample& s)
         { "bajo", 0xff8e3f8a }, { "bass", 0xff8e3f8a }, { "kick", 0xffb34a2c }, { "drum", 0xff3c7d1f }, { "drums", 0xff3c7d1f },
         { "voz", 0xff2f7a5c }, { "synth", 0xff3d5f9e }, { "snare", 0xff66449e }, { "guitarra", 0xff8a5a00 },
         { "perc", 0xff1f7478 }, { "808", 0xffa33b5c }, { "conga", 0xff9a5b24 } };
-    const auto key = s.tag.isNotEmpty() ? s.tag : s.file.getParentDirectory().getFileName();
+    const auto key = s.tag.isNotEmpty() ? s.tag : s.group.isNotEmpty() ? s.group : s.file.getParentDirectory().getFileName();
     for (auto& k : known)
         if (key.equalsIgnoreCase (k.first)) return juce::Colour (k.second);
     return juce::Colour (palette[(juce::uint32) key.hashCode() % 9]);
@@ -585,7 +609,7 @@ struct SoundCell : juce::Component
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat();
-        if (row.child) r.removeFromLeft (50);   // igual que la onda de la cabeza del pack
+        if (row.child) r.removeFromLeft (43.5f);   // igual que la onda de la cabeza del pack
         const auto colour = colourFor (row.s);
         const float h = r.getHeight();
 
@@ -593,11 +617,11 @@ struct SoundCell : juce::Component
         {
             // dos muestras = dos capas; tres o mas = tres capas
             const int layers = juce::jmin (3, row.count);
-            auto cap = r.removeFromLeft (44.0f);   // siempre igual: las ondas quedan en linea
+            auto cap = r.removeFromLeft (37.5f);   // tres capas ocupan lo mismo que dos: las ondas ganan sitio
             for (int layer = layers - 1; layer >= 0; --layer)
             {
-                const float x = 1.0f + 6.5f * (float) layer;
-                juce::Rectangle<float> pill (cap.getX() + x, cap.getY() + 1, 28.0f, h - 2);
+                const float x = 1.0f + (layers > 2 ? 4.5f : 6.5f) * (float) layer;
+                juce::Rectangle<float> pill (cap.getX() + x, cap.getY() + 1, layers > 2 ? 26.0f : 28.0f, h - 2);
                 g.setColour (colour);
                 g.fillRoundedRectangle (pill, 14.0f);
                 g.setColour (bg);
@@ -653,7 +677,7 @@ struct SoundCell : juce::Component
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        onCap = row.pack && ! e.mods.isPopupMenu() && e.x < (row.child ? 18 : 0) + 46;
+        onCap = row.pack && ! e.mods.isPopupMenu() && e.x < (row.child ? 12 : 0) + 41;
         if (! onCap && events.press) events.press (e);
     }
     void mouseDrag (const juce::MouseEvent& e) override { if (! onCap && events.drag) events.drag (e); }
@@ -1012,9 +1036,9 @@ struct Overlay : juce::Component
 
 struct SettingsCard : juce::Component
 {
-    bool grouping = true, hideProducer = false, standalone = false, canRestore = false;
+    bool grouping = true, hideProducer = false, swapSimilar = false, standalone = false, canRestore = false;
     int colour = 0;
-    std::function<void()> onGrouping, onProducer, onColours, onRename, onShortcuts, onRestore, onAudio, onPreset, onData, onModes;
+    std::function<void()> onGrouping, onProducer, onSwap, onColours, onRename, onShortcuts, onRestore, onAudio, onPreset, onData, onModes;
     std::function<void (int)> onColour;
     static constexpr int rowsY = 216, rowStep = 42;
 
@@ -1038,15 +1062,18 @@ struct SettingsCard : juce::Component
         g.drawRoundedRectangle (r, 16.0f, 1.0f);
         g.setColour (fg);
         g.setFont (font (13.0f));
-        g.drawText ("Agrupar packs", 16, 16, 180, 40, juce::Justification::centredLeft);
-        drawCheckbox (g, { (float) getWidth() - 38.0f, 25.0f, 22.0f, 22.0f }, grouping);
+        g.drawText ("Agrupar packs", 16, 8, 180, 36, juce::Justification::centredLeft);
+        drawCheckbox (g, { (float) getWidth() - 38.0f, 15.0f, 22.0f, 22.0f }, grouping);
         g.setColour (fg);
-        g.drawText ("Ocultar productor", 16, 58, 180, 40, juce::Justification::centredLeft);
-        drawCheckbox (g, { (float) getWidth() - 38.0f, 67.0f, 22.0f, 22.0f }, hideProducer);
+        g.drawText ("Ocultar productor", 16, 44, 180, 36, juce::Justification::centredLeft);
+        drawCheckbox (g, { (float) getWidth() - 38.0f, 51.0f, 22.0f, 22.0f }, hideProducer);
+        g.setColour (fg);
+        g.drawText ("Intercambiar similares", 16, 80, 180, 36, juce::Justification::centredLeft);
+        drawCheckbox (g, { (float) getWidth() - 38.0f, 87.0f, 22.0f, 22.0f }, swapSimilar);
         g.setColour (line);
-        g.fillRect (16, 112, getWidth() - 32, 1);
+        g.fillRect (16, 120, getWidth() - 32, 1);
         g.setColour (muted);
-        g.drawText (tr8 ("Color de cabecera \xc2\xb7 ") + tr8 (headerColours[colour].name), 16, 124, getWidth() - 32, 20,
+        g.drawText (tr8 ("Color de cabecera \xc2\xb7 ") + tr8 (headerColours[colour].name), 16, 128, getWidth() - 32, 20,
                     juce::Justification::centredLeft);
         for (int i = 0; i < 5; ++i)
         {
@@ -1074,8 +1101,9 @@ struct SettingsCard : juce::Component
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (e.y >= 16 && e.y < 56) { if (onGrouping) onGrouping(); return; }
-        if (e.y >= 58 && e.y < 98) { if (onProducer) onProducer(); return; }
+        if (e.y >= 8 && e.y < 44) { if (onGrouping) onGrouping(); return; }
+        if (e.y >= 44 && e.y < 80) { if (onProducer) onProducer(); return; }
+        if (e.y >= 80 && e.y < 116) { if (onSwap) onSwap(); return; }
         for (int i = 0; i < 5; ++i)
             if (swatch (i).contains (e.getPosition())) { if (onColour) onColour (i); return; }
         if (e.y < rowsY) return;
@@ -1157,6 +1185,7 @@ struct ColourCard : juce::Component
     std::function<void (juce::StringArray)> setTags;
     bool adding = false;
     std::function<void()> onStore, onClose;
+    std::function<void (ColourRule)> onRule;   // una regla recien puesta: cambia los que ya la tienen
     int keys[9] = {};          // que numero (1-9) pone cada color; 0 = ninguno
     int waiting = -1;
     juce::TextEditor input;
@@ -1244,6 +1273,7 @@ struct ColourCard : juce::Component
         first = 0;
         repaint();
         if (onStore) onStore();
+        if (onRule && ! rules.empty()) onRule (rules.front());
     }
     juce::Rectangle<int> removeBox (int i) const { return { getWidth() - 40, listY + (i - first) * rowHigh + 3, 24, 24 }; }
     juce::Rectangle<int> nameChip (int i) const { return { getWidth() - 226, listY + (i - first) * rowHigh + 3, 86, 24 }; }
@@ -1421,8 +1451,10 @@ struct ColourCard : juce::Component
             if (onTag) rule.tag = ! rule.tag;
             if (! rule.name && ! rule.tag) rules.erase (rules.begin() + i);
             first = juce::jlimit (0, juce::jmax (0, (int) rules.size() - shown), first);
+            const auto changed = i < (int) rules.size() ? rules[(size_t) i] : ColourRule();
             repaint();
             if (onStore) onStore();
+            if (onRule && changed.text.isNotEmpty()) onRule (changed);
             return;
         }
         // clic en una regla: se carga arriba para cambiarla
@@ -1434,6 +1466,13 @@ struct ColourCard : juce::Component
     }
 };
 
+// El numero de elegidos: un clic quita la seleccion
+struct CountLabel : juce::Label
+{
+    std::function<void()> onClick;
+    void mouseUp (const juce::MouseEvent&) override { if (onClick) onClick(); }
+};
+
 // ---------- atajos de teclado ----------
 struct Action { const char* id; const char* title; int code; int mods; const char* area = nullptr; };   // area = titulo que empieza aqui
 const Action actions[] = {
@@ -1443,6 +1482,7 @@ const Action actions[] = {
     { "info", "Mostrar u ocultar informaci\xc3\xb3n", 'I', 0 },
     { "chips", "Mostrar u ocultar b\xc3\xbasquedas", 'B', 0 },
     { "similar", "Mostrar u ocultar Similares", 'S', 0 },
+    { "count", "Mostrar u ocultar seleccionados", 0, 0 },
     { "play", "Reproducir o detener", ' ', 0, "Reproductor y pack" },
     { "pack", "Desplegar o cerrar el pack", 'D', 0 },
     { "search", "Buscar", 'F', juce::ModifierKeys::commandModifier, "B\xc3\xbasqueda y filtros" },
@@ -1450,6 +1490,18 @@ const Action actions[] = {
     { "loop", "Filtro Loop", 'L', 0 },
     { "shot", "Filtro One Shot", 'O', 0 },
     { "clear", "Quitar todos los filtros", 0, 0 },
+    { "color1", "Ver solo el color 1", '1', juce::ModifierKeys::commandModifier, "Ver por color" },
+    { "color2", "Ver solo el color 2", '2', juce::ModifierKeys::commandModifier },
+    { "color3", "Ver solo el color 3", '3', juce::ModifierKeys::commandModifier },
+    { "color4", "Ver solo el color 4", '4', juce::ModifierKeys::commandModifier },
+    { "color5", "Ver solo el color 5", '5', juce::ModifierKeys::commandModifier },
+    { "color6", "Ver solo el color 6", '6', juce::ModifierKeys::commandModifier },
+    { "color7", "Ver solo el color 7", '7', juce::ModifierKeys::commandModifier },
+    { "color8", "Ver solo el color 8", '8', juce::ModifierKeys::commandModifier },
+    { "color9", "Ver solo el color 9", '9', juce::ModifierKeys::commandModifier },
+    { "grouping", "Agrupar packs", 0, 0, "Ajustes" },
+    { "producer", "Ocultar productor", 0, 0 },
+    { "swap", "Intercambiar similares", 0, 0 },
     { "favourite", "Marcar o quitar favorito", 'F', 0, "Sonidos" },
     { "rename", "Renombrar sonidos", 'R', 0 },
     { "preview", "Escuchar al renombrar", '|', 0 },
@@ -1494,7 +1546,7 @@ struct ShortcutCard : juce::Component
 {
     static constexpr int most = 3, chipsX = 224, chipStep = 92;
     std::vector<Shortcut> keys[numActions];
-    int waiting = -1, slot = 0;
+    int waiting = -1, slot = 0, scroll = 0;
     std::function<void()> onStore, onClose;
     Pill reset { "Restaurar" }, done { "Cerrar" };
 
@@ -1521,9 +1573,21 @@ struct ShortcutCard : juce::Component
     {
         int areas = 0;
         for (int k = 0; k <= i; ++k) if (actions[k].area != nullptr) ++areas;
-        return { 16, 46 + i * 22 + areas * 22, getWidth() - 32, 21 };
+        return { 16, 46 + i * 22 + areas * 22 - scroll, getWidth() - 32, 21 };
     }
-    static int wantedHeight() { return 46 + numActions * 22 + 5 * 22 + 60; }
+    static int wantedHeight()
+    {
+        int areas = 0;
+        for (auto& a : actions) if (a.area != nullptr) ++areas;
+        return 46 + (numActions + areas) * 22 + 60;
+    }
+    juce::Rectangle<int> view() const { return { 0, 42, getWidth(), getHeight() - 42 - 56 }; }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        const int most_ = juce::jmax (0, wantedHeight() - getHeight());
+        scroll = juce::jlimit (0, most_, scroll + (wheel.deltaY < 0 ? 66 : -66));
+        repaint();
+    }
     juce::Rectangle<int> chip (int i, int k) const { return { 16 + chipsX + k * chipStep, row (i).getY() + 1, 88, 19 }; }
     // el "+" para agregar otra tecla a la accion
     juce::Rectangle<int> plus (int i) const
@@ -1549,6 +1613,9 @@ struct ShortcutCard : juce::Component
         g.setColour (muted);
         g.setFont (font (12.0f));
         g.drawText (tr8 ("+ agrega una tecla. \xe2\x9c\x95 la quita."), 100, 14, getWidth() - 116, 24, juce::Justification::centredRight);
+        if (wantedHeight() > getHeight())
+            g.drawText (tr8 ("Rueda del rat\xc3\xb3n para ver m\xc3\xa1s"), 16, getHeight() - 42, 220, 22, juce::Justification::centredLeft);
+        g.reduceClipRegion (view());
         g.setFont (font (13.0f));
         auto box = [&g] (juce::Rectangle<int> area, bool active)
         {
@@ -1594,6 +1661,7 @@ struct ShortcutCard : juce::Component
     void mouseUp (const juce::MouseEvent& e) override
     {
         waiting = -1;
+        if (! view().contains (e.getPosition())) { repaint(); return; }
         for (int i = 0; i < numActions; ++i)
         {
             const int n = (int) keys[i].size();
@@ -2315,36 +2383,15 @@ struct RenameCard : juce::Component
     {
         auto text = name.getText();
         const int at = text.indexOfIgnoreCase (value);
-        // Los numeros van justo donde esta el cursor, con los espacios que se quieran
-        if (value == "{num}" || value == "{sup}")
+        // Todo va justo donde esta el cursor, con los espacios que se quieran
+        const auto marked = name.getHighlightedRegion();
+        if (at >= 0) name.setText (text.substring (0, at) + text.substring (at + value.length()), false);
+        else if (marked.getLength() == text.length())
         {
-            const auto marked = name.getHighlightedRegion();
-            if (at >= 0) name.setText (text.substring (0, at) + text.substring (at + value.length()), false);
-            else if (marked.getLength() == text.length())
-            {
-                name.setText (text.isEmpty() ? value : text + " " + value, false);
-                name.moveCaretToEnd();
-            }
-            else name.insertTextAtCaret (value);
-            name.grabKeyboardFocus();
-            styleTokens();
-            repaint();
-            return;
+            name.setText (text.isEmpty() ? value : text + " " + value, false);
+            name.moveCaretToEnd();
         }
-        if (at >= 0)
-        {
-            text = text.substring (0, at) + text.substring (at + value.length());
-            while (text.contains ("  ")) text = text.replace ("  ", " ");
-            text = text.trim();
-        }
-        else if (! text.isEmpty() && name.getHighlightedRegion().getLength() == text.length()) text = value;
-        else
-        {
-            text = text.trimEnd();
-            text = text.isEmpty() ? value : text + " " + value;
-        }
-        name.setText (text, false);
-        name.moveCaretToEnd();
+        else name.insertTextAtCaret (value);
         name.grabKeyboardFocus();
         styleTokens();
         repaint();
@@ -3087,158 +3134,7 @@ public:
         similarButton.look (accent, juce::Colours::transparentBlack, juce::Colour (0xff0c1f1a));
         similarButton.bold = true;
         similarButton.onClick = [this] { openSimilar(); };
-
-        playButton.onClick = [this]
-        {
-            if (proc.transport.isPlaying()) proc.stop();
-            else if (selected.isNotEmpty()) audition (selected);
-        };
-        addAndMakeVisible (playButton);
-
-        folderModel.onPick = [this, weak = juce::Component::SafePointer<Editor> (this)] (int row)
-        {
-            folderModel.chosen = row;
-            folderFilter = row == 0 ? juce::String() : folderModel.folders[row - 1];
-            // En Modo Daw la ventana se cierra sola, dejando tiempo para un doble clic o un arrastre
-            const int serial = ++pickSerial;
-            if (dawPanel == 1)
-                juce::Timer::callAfterDelay (450, [safe = weak, serial]
-                {
-                    if (safe != nullptr && serial == safe->pickSerial && safe->dawPanel == 1) safe->toggleDawPanel (1);
-                });
-            folderBox.repaint();
-            refresh();
-        };
-        folderModel.onToggle = [this] (int row) { toggleFolder (folderModel.folders[row - 1]); };
-        folderModel.onRemove = [this, weak = juce::Component::SafePointer<Editor> (this)] (int row)
-        {
-            juce::MessageManager::callAsync ([safe = weak, path = folderModel.folders[row - 1]]
-                                             { if (safe != nullptr) safe->removeFolderRow (path); });
-        };
-        folderModel.onMenu = [this] (int row) { showFolderMenu (row); };
-        folderBox.addMouseListener (&folderDrag, true);
-        folderDrag.owner = this;
-        refreshButton.onClick = [this] { run ("refresh"); };
-        sheet.refresh.onClick = [this] { run ("refresh"); };
-        addAndMakeVisible (refreshButton);
-        countHint.setFont (font (13.0f, true));
-        countHint.setJustificationType (juce::Justification::centred);
-        countHint.setColour (juce::Label::backgroundColourId, hover);
-        countHint.setColour (juce::Label::outlineColourId, accent);
-        countHint.setInterceptsMouseClicks (false, false);
-        addChildComponent (countHint);
-        gapKeys.handle = [this] (const juce::KeyPress& key) { return navKey (key) || rangeKey (key); };
-        table.addKeyListener (&gapKeys);
-        folderBox.setModel (&folderModel);
-        folderBox.setRowHeight (48);
-        folderBox.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
-        addAndMakeVisible (folderBox);
-
-        addAndMakeVisible (columnBar);
-        columnBar.onMenu = [this] (int x) { showColumnMenu (x); };
-        columnBar.onChange = [this] (bool done)
-        {
-            columnBar.repaint();
-            table.updateContent();
-            layoutRows();
-            if (! done) return;
-            juce::StringArray order, widths;
-            for (int i = 0; i < numColumns; ++i)
-            {
-                order.add (juce::String (columnBar.layout.order[i]));
-                widths.add (juce::String (columnBar.layout.width[i]));
-            }
-            proc.library.setSetting ("columnOrder", toVar (order));
-            proc.library.setSetting ("columnWidths", toVar (widths));
-            proc.library.setSetting ("starWidth", columnBar.layout.starWidth);
-            proc.library.setSetting ("dawStarWidth", columnBar.layout.dawStar);
-            proc.library.setSetting ("dawSoundWidth", columnBar.layout.dawSound);
-        };
-        table.setModel (this);
-        table.setRowHeight (rowHeight);
-        addAndMakeVisible (table);
-
-        meta.getTargets = [this] { return targetsFor (selected); };
-        for (int i = 0; i < numFields; ++i)
-        {
-            meta.cells[i].onTab = [this, i] (bool back)
-            {
-                const auto& from = meta.cells[i].targets;
-                tabFrom (from.isEmpty() ? juce::StringArray (selected) : from, i, true, false, back);
-            };
-            meta.cells[i].onSide = [this, i] (int step)
-            {
-                if (! meta.cells[i].targets.isEmpty()) sideStep (meta.cells[i], meta.cells[i].targets[0], i, true, step);
-                else sideStep (meta.cells[i], selected, i, true, step);
-            };
-            meta.cells[i].onRightClick = [this, i] { if (meta.has) showSuggestions (targetsFor (selected), i, true); };
-        }
-        meta.onEdit = [this] (juce::String field, juce::String value, juce::StringArray targets)
-        {
-            setFieldLater (targets.isEmpty() ? juce::StringArray (selected) : targets, field, value);
-        };
-        addChildComponent (meta);
-        addAndMakeVisible (bigWave);
-        bigWave.onMenu = [this] (juce::File f) { showFileMenu (f, false); };
-
-        table.setMultipleSelectionEnabled (true);
-        foldersButton.onClick = [this]
-        {
-            showFolders = foldersButton.getToggleState();
-            proc.library.setSetting ("folders", showFolders);
-            resized();
-        };
-        addAndMakeVisible (foldersButton);
-        dragHint.setFont (font (13.0f, true));
-        dragHint.setJustificationType (juce::Justification::centred);
-        dragHint.setColour (juce::Label::backgroundColourId, hover);
-        dragHint.setColour (juce::Label::outlineColourId, accent);
-        dragHint.setInterceptsMouseClicks (false, false);
-        addChildComponent (dragHint);
-
-        similarView.setViewedComponent (&similarPage, false);
-        similarView.setWantsKeyboardFocus (false);
-        similarPage.onKey = [this] (const juce::KeyPress& key) { return keyPressed (key); };
-        setWantsKeyboardFocus (true);
-        similarView.setScrollBarsShown (true, false);
-        similarPage.back.onClick = [this] { similarTo.clear(); refresh(); resized(); };
-        addChildComponent (similarView);
-        addChildComponent (sheet);
-        sheet.back.onClick = [this] { toggleDawPanel (dawPanel); };
-
-        proc.library.addChangeListener (this);
-        setResizable (true, true);
-        loadSettings();
-        applyMode();
-        reload();
-        startTimerHz (30);
-    }
-
-    ~Editor() override
-    {
-        saveWindowSize();
-        table.removeKeyListener (&gapKeys);
-        folderBox.removeMouseListener (&folderDrag);
-        juce::PopupMenu::dismissAllActiveMenus();
-        proc.library.removeChangeListener (this);
-        similarView.setViewedComponent (nullptr, false);
-        table.setModel (nullptr);
-        folderBox.setModel (nullptr);
-        setLookAndFeel (nullptr);
-    }
-
-    // En el .exe usa la barra de titulo normal de Windows (sin la franja gris con "Options")
-    void parentHierarchyChanged() override
-    {
-        if (proc.wrapperType != juce::AudioProcessor::wrapperType_Standalone) return;
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<juce::Component> (this)]
-        {
-            if (safe == nullptr) return;
-            if (auto* window = safe->findParentComponentOfClass<juce::DocumentWindow>())
-                if (! window->isUsingNativeTitleBar()) window->setUsingNativeTitleBar (true);
-            if (auto* editor = dynamic_cast<Editor*> (safe.getComponent()))
-                if (editor->isShowing()) editor->table.grabKeyboardFocus();
-        });
+        addChildComponent (colourDots);
     }
 
     // ---------- arrastrar hacia dentro ----------
@@ -3249,21 +3145,48 @@ public:
         return false;
     }
     void fileDragEnter (const juce::StringArray&, int, int) override { dropping = true; repaint(); }
-    void fileDragExit (const juce::StringArray&) override { dropping = false; repaint(); }
+    void fileDragMove (const juce::StringArray&, int x, int y) override
+    {
+        folderModel.dropRow = folderRowAt ({ x, y });
+        folderBox.repaint();
+    }
+    void fileDragExit (const juce::StringArray&) override
+    {
+        dropping = false;
+        folderModel.dropRow = -1;
+        folderBox.repaint();
+        repaint();
+    }
+    // Sobre una carpeta (o sobre la lista de la carpeta elegida): los audios quedan dentro de ella
     void filesDropped (const juce::StringArray& files, int x, int y) override
     {
         dropping = false;
+        folderModel.dropRow = -1;
+        folderBox.repaint();
         repaint();
-        const int folder = folderRowAt ({ x, y });
-        bool ours = folder > 0;
+        const int row = folderRowAt ({ x, y });
+        juce::String target;
+        if (row > 0) target = folderModel.folders[row - 1];
+        else if (folderFilter.isNotEmpty() && tableArea.contains (x, y)) target = folderFilter;
+        if (target.isEmpty()) { proc.library.addPaths (files); return; }
+
+        juce::StringArray ours, outside, other;
         for (auto& p : files)
         {
             bool known = false;
             for (auto& s : all) known = known || s.file == juce::File (p);
-            ours = ours && known;
+            if (known) ours.add (p);
+            else if (juce::File (p).existsAsFile()) outside.add (p);
+            else other.add (p);
         }
-        if (ours) moveTo (files, juce::File (folderModel.folders[folder - 1]));
-        else proc.library.addPaths (files);
+        if (! ours.isEmpty()) moveTo (ours, juce::File (target));
+        if (! outside.isEmpty())
+        {
+            int failed = 0;
+            proc.library.copyInto (outside, juce::File (target), failed);
+            if (failed > 0) message ("No se pudieron copiar algunos audios a esa carpeta.");
+        }
+        if (! other.isEmpty()) proc.library.addPaths (other);
     }
 
     void paint (juce::Graphics& g) override
@@ -3352,13 +3275,16 @@ public:
         search.setBounds (top);
         // "Similares" debajo de las casillas Carpetas y Datos, alineado con ellas
         similarButton.setBounds (foldersButton.getX(), 64 + headerExtra, metaButton.getRight() - foldersButton.getX(), 30);
+        colourDots.setBounds (similarButton.getRight() - ColourDots::wide, similarButton.getY(), ColourDots::wide, 30);
         headerHeight = layoutChips();
         if (! showChips)
         {
             headerHeight = 66 + headerExtra;
             for (auto* b : chips) b->setVisible (false);
         }
-        similarButton.setVisible (! daw && showChips && ! rows.empty());
+        similarButton.setVisible (! daw && showChips && ! swapSimilar && ! rows.empty());
+        colourDots.setVisible (! daw && showChips && swapSimilar);
+        colourDots.chosen = colourFilter;
         r.removeFromTop (headerHeight);
 
         auto side = r.removeFromLeft (showFolders && ! daw ? sideWidth : 0);
@@ -3532,7 +3458,7 @@ public:
 
     int folderRowAt (juce::Point<int> position)
     {
-        if (! showFolders || similarTo.isNotEmpty()) return -1;
+        if (! folderBox.isShowing() || similarTo.isNotEmpty()) return -1;
         const auto p = folderBox.getLocalPoint (this, position);
         if (! folderBox.getLocalBounds().contains (p)) return -1;
         const int row = folderBox.getRowContainingPosition (p.x, p.y);
@@ -3617,10 +3543,29 @@ public:
             loadRules();
             reload();
         };
+        colourCard->onRule = [this] (ColourRule rule) { recolour (rule); };
         colourCard->onClose = [this] { closeMenus(); };
         colourCard->setSize (470, listYBottom());
         colourCard->setCentrePosition (getLocalBounds().getCentre());
         openOverlay (*colourCard);
+    }
+    // Quita el color puesto a mano a los sonidos que ya tienen esa etiqueta o nombre, para que mande la regla
+    void recolour (const ColourRule& rule)
+    {
+        std::vector<Library::Change> changes;
+        for (auto& sample : proc.library.snapshot())
+        {
+            if (sample.color.isEmpty() || sample.color == rule.colour) continue;
+            const bool hit = (rule.tag && sample.tag.equalsIgnoreCase (rule.text))
+                             || (rule.name && sample.name.containsIgnoreCase (rule.text));
+            if (hit && ruleFor (sample.tag, sample.name) == rule.colour)
+                changes.push_back ({ sample.file.getFullPathName(), "color", juce::String() });
+        }
+        if (changes.empty()) return;
+        proc.stop();
+        proc.release();
+        warnTags (proc.library.edit (changes));
+        reload();
     }
     static int listYBottom() { return ColourCard::listY + ColourCard::shown * ColourCard::rowHigh + 58; }
 
@@ -3659,6 +3604,9 @@ public:
         auto& library = proc.library;
         grouping = (bool) library.getSetting ("grouping", true);
         hideProducer = (bool) library.getSetting ("hideProducer", false);
+        swapSimilar = (bool) library.getSetting ("swapSimilar", false);
+        showCount = (bool) library.getSetting ("count", true);
+        flatFolders = stored ("flatFolders");
         showMeta = (bool) library.getSetting ("meta", false);
         showFolders = (bool) library.getSetting ("folders", true);
         showChips = (bool) library.getSetting ("chips", true);
@@ -3747,7 +3695,7 @@ public:
         closeMenus();
         saveWindowSize();
         if (! proc.library.saveDefault()) { message ("No se pudo guardar el Default."); return; }
-        message (tr8 ("Default guardado. Sample Manager se abrir\xc3\xa1 siempre con esta configuraci\xc3\xb3n: lo que cambies despu\xc3\xa9s se mantiene solo si vuelves a pulsar Guardar Default."),
+        message (tr8 ("Default guardado. Con \"Cargar Default\" vuelves a esta configuraci\xc3\xb3n cuando quieras. Lo que cambies despu\xc3\xa9s tambi\xc3\xa9n se conserva al cerrar."),
                  juce::MessageBoxIconType::InfoIcon);
     }
 
@@ -3995,6 +3943,7 @@ public:
         {
             // En esta vista no se ven esos filtros: no deben quedar activos a escondidas
             keyFilter.clear(); bpmFilter.clear(); folderFilter.clear();
+            colourFilter = -1;
             folderModel.chosen = 0;
             onlyLoop = onlyShot = false;
         }
@@ -4352,6 +4301,21 @@ public:
         for (auto& r : roots) add (juce::File (r), 0);
     }
 
+    // Con "Ver solo esta carpeta" no cuentan los audios de las subcarpetas
+    bool inFolder (const juce::File& file, const juce::String& folder) const
+    {
+        const juce::File dir (folder);
+        return flatFolders.contains (folder) ? file.getParentDirectory() == dir : file.isAChildOf (dir);
+    }
+    void toggleFlat (const juce::String& path)
+    {
+        ++pickSerial;
+        if (flatFolders.contains (path)) flatFolders.removeString (path);
+        else { flatFolders.add (path); folderFilter = path; }
+        proc.library.setSetting ("flatFolders", toVar (flatFolders));
+        reload();
+    }
+
     // Doble clic (o clic en la flecha): muestra u oculta las carpetas de dentro
     void toggleFolder (const juce::String& path)
     {
@@ -4386,6 +4350,7 @@ public:
         m.addItem ("Nueva carpeta", [safe, path] { if (safe != nullptr) safe->askFolderName (path, true); });
         m.addItem ("Cambiar nombre", [safe, path] { if (safe != nullptr) safe->askFolderName (path, false); });
         m.addItem (tr8 ("Abrir ubicaci\xc3\xb3n"), [path] { juce::File (path).revealToUser(); });
+        m.addItem ("Ver solo esta carpeta", true, flatFolders.contains (path), [safe, path] { if (safe != nullptr) safe->toggleFlat (path); });
         m.addSeparator();
         m.addItem ("Quitar carpeta", [safe, path] { if (safe != nullptr) safe->removeFolderRow (path); });
         m.showMenuAsync (juce::PopupMenu::Options().withStandardItemHeight (32));
@@ -4431,8 +4396,7 @@ public:
 
     void createFolder (const juce::File& parent, const juce::String& name)
     {
-        const auto made = parent.getChildFile (name);
-        if (made.exists() || ! made.createDirectory()) { message ("No se pudo crear la carpeta: revisa que no exista ya una con ese nombre."); return; }
+        if (! proc.library.createFolder (parent.getChildFile (name))) { message ("No se pudo crear la carpeta: revisa que no exista ya una con ese nombre."); return; }
         auto open = stored ("openFolders");
         open.addIfNotAlreadyThere (parent.getFullPathName());
         proc.library.setSetting ("openFolders", toVar (open));
@@ -4461,6 +4425,9 @@ public:
         // La carpeta de destino se abre, para que se vea donde quedo
         if (to.getParentDirectory() != from.getParentDirectory()) open.addIfNotAlreadyThere (to.getParentDirectory().getFullPathName());
         proc.library.setSetting ("openFolders", toVar (open));
+        // la anterior se recuerda tambien, por si se deshace el cambio
+        for (int i = flatFolders.size(); --i >= 0;) flatFolders.addIfNotAlreadyThere (moved (flatFolders[i]));
+        proc.library.setSetting ("flatFolders", toVar (flatFolders));
         if (folderFilter.isNotEmpty()) folderFilter = moved (folderFilter);
         if (selected.isNotEmpty()) selected = moved (selected);
         marked.clear();
@@ -4868,6 +4835,22 @@ public:
         else if (daw && (id == "meta" || id == "folders")) toggleDawPanel (id == "folders" ? 1 : 2);
         else if (id == "meta") metaButton.setToggleState (! showMeta, juce::sendNotificationSync);
         else if (id == "folders") foldersButton.setToggleState (! showFolders, juce::sendNotificationSync);
+        else if (id.startsWith ("color"))
+        {
+            const int number = id.getTrailingIntValue();
+            int swatch = number - 1;
+            for (int i = 0; i < 9; ++i) if (colourKey (i) == number) swatch = i;
+            filterColour (swatch);
+        }
+        else if (id == "count")
+        {
+            showCount = ! showCount;
+            proc.library.setSetting ("count", showCount);
+            updateCount();
+        }
+        else if (id == "grouping") toggleGrouping();
+        else if (id == "producer") toggleProducer();
+        else if (id == "swap") toggleSwap();
         else if (id == "similar")
         {
             if (similarTo.isEmpty()) openSimilar();
@@ -4891,6 +4874,9 @@ public:
         {
             search.setText ({}, false);
             chipFilter.clear(); keyFilter.clear(); bpmFilter.clear();
+            colourFilter = -1;
+            colourDots.chosen = -1;
+            colourDots.repaint();
             onlyLoop = onlyShot = onlyFav = false;
             refresh();
             resized();
@@ -5041,7 +5027,7 @@ public:
             proc.library.setSetting ("shortcuts", juce::var (object));
         };
         shortcutCard->onClose = [this] { closeMenus(); };
-        shortcutCard->setSize (540, ShortcutCard::wantedHeight());
+        shortcutCard->setSize (540, juce::jmin (ShortcutCard::wantedHeight(), getHeight() - 24));
         shortcutCard->setCentrePosition (getLocalBounds().getCentre());
         openOverlay (*shortcutCard);
         shortcutCard->grabKeyboardFocus();
@@ -5160,6 +5146,7 @@ private:
         if (++ticks < 60) return;
         ticks = 0;
         if (proc.library.isScanning()) return;
+        if (proc.library.changedOnDisk()) { proc.library.refreshFolders(); return; }
         for (auto& folder : watched)
             if (! juce::File (folder).isDirectory())
             {
@@ -5173,12 +5160,13 @@ private:
     void updateCount()
     {
         const int count = table.getNumSelectedRows() > 0 ? selectedPaths().size() : 0;
-        const bool show = count > 2 && similarTo.isEmpty() && overlay == nullptr && dawPanel == 0 && ! dragHint.isVisible();
+        const bool show = showCount && count > 2 && similarTo.isEmpty() && overlay == nullptr && dawPanel == 0;
         if (show)
         {
-            const auto text = juce::String (count) + " seleccionados";
+            const auto column = columnBar.columns().at (soundColumn);
+            const juce::String text (count);
             if (countHint.getText() != text) countHint.setText (text, juce::dontSendNotification);
-            countHint.setBounds (tableArea.getRight() - 166, tableArea.getBottom() - 40, 150, 28);
+            countHint.setBounds (columnBar.getX() + column.getEnd() - 58, columnBar.getY(), 60, columnBar.getHeight() - 1);
             if (! countHint.isVisible()) { countHint.setVisible (true); countHint.toFront (false); }
         }
         else countHint.setVisible (false);
@@ -5322,9 +5310,8 @@ private:
             if (s.color.isEmpty()) s.color = ruleFor (s.tag, s.name);
             s.shown = hideProducer ? withoutProducer (s.name) : s.name;
         }
-        // Sin productor, la lista se ordena por lo que se ve
-        if (hideProducer)
-            std::stable_sort (all.begin(), all.end(), [] (const Sample& a, const Sample& b)
+        // La lista va en orden alfabetico por lo que se ve
+        std::stable_sort (all.begin(), all.end(), [] (const Sample& a, const Sample& b)
                               { return sortName (a.shown).compareNatural (sortName (b.shown)) < 0; });
         searches = stored (searchesKey());
         watched.clear();
@@ -5337,7 +5324,7 @@ private:
         {
             const juce::File dir (folderModel.folders[i]);
             for (auto& s : all)
-                if (s.file.isAChildOf (dir)) ++folderModel.counts[(size_t) i + 1];
+                if (inFolder (s.file, folderModel.folders[i])) ++folderModel.counts[(size_t) i + 1];
         }
         if (folderFilter.isNotEmpty() && ! juce::File (folderFilter).isDirectory()) folderFilter.clear();
         folderModel.chosen = juce::jmax (0, folderModel.folders.indexOf (folderFilter) + 1);
@@ -5507,7 +5494,7 @@ private:
         for (auto* b : chips)
         {
             const int w = juce::jmax (chipWidth, b->idealWidth (8));
-            if (x + w > (y == top ? similarButton.getX() - 12 : getWidth() - 16)) { x = 16; y += chipRowStep; }
+            if (x + w > (y == top ? (swapSimilar ? colourDots.getX() : similarButton.getX()) - 12 : getWidth() - 16)) { x = 16; y += chipRowStep; }
             const bool fits = y < top + 3 * chipRowStep;
             b->setVisible (fits);
             b->setBounds (x, y, w, chipHeight);
@@ -5687,7 +5674,7 @@ private:
 
     bool passes (const Sample& s) const
     {
-        if (folderFilter.isNotEmpty() && ! s.file.isAChildOf (juce::File (folderFilter))) return false;
+        if (folderFilter.isNotEmpty() && ! inFolder (s.file, folderFilter)) return false;
         const auto q = search.getText().trim();
         if (q.isNotEmpty() && ! (s.name + " " + s.author + " " + s.tag + " " + s.comment).containsIgnoreCase (q)) return false;
         if (chipFilter.isNotEmpty())
@@ -5735,7 +5722,7 @@ private:
     void refresh()
     {
         rows.clear();
-        // Packs: mismo nombre sin el numero final, en la misma carpeta. Como en el boceto, van arriba.
+        // Packs: mismo nombre sin el numero final, en la misma carpeta. Van en su sitio alfabetico.
         std::map<juce::String, std::vector<const Sample*>> groups;
         std::vector<juce::String> order;
         for (auto& s : all)
@@ -5754,7 +5741,24 @@ private:
                     const int x = packNumber (a->name), y = packNumber (b->name);
                     return x != y ? x < y : sortName (a->name).compareNatural (sortName (b->name)) < 0;
                 });
-        std::stable_partition (order.begin(), order.end(), [&groups] (const juce::String& k) { return groups[k].size() > 1; });
+        // Filtro de color: por el color que se ve en la lista (el del pack si no tiene propio)
+        if (colourFilter >= 0)
+        {
+            const juce::Colour wanted (palette[colourFilter]);
+            for (auto& group : groups)
+            {
+                auto& items = group.second;
+                const auto pack = items.size() > 1 ? packColour (items) : juce::String();
+                const auto* head = items.front();
+                items.erase (std::remove_if (items.begin(), items.end(), [&] (const Sample* one)
+                {
+                    const auto shown = pack.isNotEmpty() && (one == head || one->color.isEmpty()) ? colourFromText (pack)
+                                                                                                  : colourFor (*one);
+                    return shown != wanted;
+                }), items.end());
+            }
+            order.erase (std::remove_if (order.begin(), order.end(), [&groups] (const juce::String& k) { return groups[k].empty(); }), order.end());
+        }
         for (auto& key : order)
         {
             const auto& items = groups[key];
@@ -5817,7 +5821,7 @@ private:
         table.setBounds (tableArea.withHeight (juce::jmin (wanted, available)));
         table.updateContent();
         columnBar.rowWidth = table.getVisibleContentWidth();
-        similarButton.setVisible (! daw && showChips && ! rows.empty());
+        similarButton.setVisible (! daw && showChips && ! swapSimilar && ! rows.empty());
         columnBar.repaint();
     }
 
@@ -5954,32 +5958,54 @@ private:
         repaint();
     }
 
+    void toggleGrouping()
+    {
+        grouping = ! grouping;
+        if (settingsCard != nullptr) { settingsCard->grouping = grouping; settingsCard->repaint(); }
+        proc.library.setSetting ("grouping", grouping);
+        refresh();
+    }
+    void toggleProducer()
+    {
+        hideProducer = ! hideProducer;
+        if (settingsCard != nullptr) { settingsCard->hideProducer = hideProducer; settingsCard->repaint(); }
+        proc.library.setSetting ("hideProducer", hideProducer);
+        reload();
+    }
+    // Cambia el boton "Similares" por los colores, y al reves
+    void toggleSwap()
+    {
+        swapSimilar = ! swapSimilar;
+        if (settingsCard != nullptr) { settingsCard->swapSimilar = swapSimilar; settingsCard->repaint(); }
+        proc.library.setSetting ("swapSimilar", swapSimilar);
+        if (! swapSimilar) colourFilter = -1;
+        refresh();
+        resized();
+    }
+    void filterColour (int swatch)
+    {
+        colourFilter = colourFilter == swatch ? -1 : swatch;
+        colourDots.chosen = colourFilter;
+        colourDots.repaint();
+        similarTo.clear();
+        refresh();
+        resized();
+    }
+
     void showSettings()
     {
         dropCards();
         settingsCard = std::make_unique<SettingsCard>();
         settingsCard->grouping = grouping;
         settingsCard->hideProducer = hideProducer;
+        settingsCard->swapSimilar = swapSimilar;
         settingsCard->colour = colour;
         settingsCard->standalone = proc.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
         settingsCard->canRestore = proc.library.canRestore (current());
         settingsCard->setBounds (16, 56, 264, settingsCard->wantedHeight());
-        settingsCard->onGrouping = [this]
-        {
-            grouping = ! grouping;
-            settingsCard->grouping = grouping;
-            settingsCard->repaint();
-            proc.library.setSetting ("grouping", grouping);
-            refresh();
-        };
-        settingsCard->onProducer = [this]
-        {
-            hideProducer = ! hideProducer;
-            settingsCard->hideProducer = hideProducer;
-            settingsCard->repaint();
-            proc.library.setSetting ("hideProducer", hideProducer);
-            reload();
-        };
+        settingsCard->onGrouping = [this] { toggleGrouping(); };
+        settingsCard->onProducer = [this] { toggleProducer(); };
+        settingsCard->onSwap = [this] { toggleSwap(); };
         settingsCard->onColour = [this] (int i)
         {
             colour = i;
@@ -6114,7 +6140,8 @@ private:
     juce::SparseSet<int> rangeSet;
     int rangeAnchor = 0, rangeCursor = 0, pickSerial = 0;
     RefreshIcon refreshButton;
-    juce::Label countHint;
+    CountLabel countHint;
+    ColourDots colourDots;
     RenameCard::PreviewKeys gapKeys;
     struct FolderDrag : juce::MouseListener
     {
@@ -6151,6 +6178,9 @@ private:
     std::vector<Row> rows;
     juce::StringArray openPacks;
     juce::String selected, similarTo, folderFilter, chipFilter, keyFilter, playingPath;
+    juce::StringArray flatFolders;
+    bool swapSimilar = false, showCount = true;
+    int colourFilter = -1;
     juce::String bpmFilter;
     int colour = 0;
     bool grouping = true, hideProducer = false, showMeta = false, dropping = false, onlyLoop = false, onlyShot = false, onlyFav = false;

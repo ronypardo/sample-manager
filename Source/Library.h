@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <map>
+#include <set>
 
 inline juce::String tr8 (const char* s) { return juce::String::fromUTF8 (s); }
 
@@ -18,6 +19,8 @@ struct Sample
     juce::File file;
     juce::String shown;   // el nombre que se ve (puede ir sin el productor)
     juce::String name, author, bpm, key, type, comment, tag, image, color, format;
+    juce::int64 modified = 0;
+    juce::String group;   // carpeta de la que salio: da el color automatico aunque se mueva
     bool loop = false, favorite = false;
     double seconds = 0, rate = 0;
     int channels = 0, bits = 0, kbps = 0;
@@ -41,6 +44,12 @@ public:
     void removeFolder (const juce::String& path);
     // Renombra o mueve la carpeta ORIGINAL, conservando los datos de sus sonidos
     bool moveFolder (const juce::File& from, const juce::File& to);
+    // Crea una carpeta nueva (Ctrl+Z la quita)
+    bool createFolder (const juce::File& folder);
+    // Copia audios de fuera dentro de una carpeta (Ctrl+Z quita las copias)
+    void copyInto (const juce::StringArray& paths, const juce::File& folder, int& failed);
+    // Algo cambio en las carpetas desde fuera del programa?
+    bool changedOnDisk();
     juce::StringArray getExcluded() const;
     // Vuelve a mirar que archivos hay en el disco
     void refreshFolders() { rescan(); }
@@ -89,6 +98,13 @@ private:
     void rescan();
     void load();
     void save() const;
+    // Lo guardado la ultima vez: solo se escribe encima lo que cambio aqui (programa y VST3 a la vez)
+    mutable juce::var baseEdits, baseSettings;
+    void followFiles (const juce::Array<juce::File>&);
+    void rememberFiles (const juce::Array<juce::File>&);
+    std::map<juce::String, juce::String> fileIds;   // audio -> identificador en el disco
+    std::map<juce::String, juce::int64> stamps;     // carpeta -> fecha de cambio
+    void keepGroup (const juce::String& path, const juce::File& from);
     Sample analyse (const juce::File&);
     void readMetadata (Sample&) const;
 
@@ -105,6 +121,8 @@ private:
         std::vector<FileMove> dirs;                        // carpetas movidas al salir de este estado
         std::vector<FileMove> removed;                     // borrados: { original, copia de seguridad }
         bool removeAgain = false;                          // en Rehacer: volver a borrarlos
+        juce::StringArray made;                            // carpetas nuevas
+        bool makeAgain = false;                            // en Rehacer: volver a crearlas
         std::vector<FileMove> moves;   // los movimientos que se hicieron al salir de este estado
         std::vector<TagWrite> tags;    // tramas tal como estaban en este estado
     };
@@ -127,6 +145,6 @@ private:
     std::vector<Sample> samples;
     juce::StringArray folders, looseFiles, excluded;
     std::map<juce::String, juce::String> dirIds;   // carpeta -> identificador en el disco
-    juce::var edits, settings;
+    mutable juce::var edits, settings;
     juce::File store, backups;
 };

@@ -52,9 +52,18 @@
 - En un pack, flecha derecha / izquierda recorre y reproduce sus sonidos.
 - Renombrar: la tecla | (o el boton Escuchar) reproduce uno tras otro los elegidos.
   Las opciones de numeros se ponen donde esta el cursor: "Roland Tom {sup}Hi".
-- Con 3 o mas seleccionados se ve cuantos son.
+- Con 3 o mas seleccionados sale el numero arriba, en "Sonido"; un clic en el numero quita la seleccion.
+- Ajustes > "Intercambiar similares": cambia el boton Similares por los 9 colores; un clic en un color deja solo los de ese color
+  y otro clic los muestra todos. Ctrl+1 a Ctrl+9 hace lo mismo desde el teclado (tambien en Modo Daw).
+- La lista va en orden alfabetico, con los packs en su sitio.
+- Clic derecho en una carpeta > "Ver solo esta carpeta": no muestra ni cuenta lo de sus subcarpetas.
+- Arrastrar audios desde Windows sobre una carpeta o subcarpeta (o sobre la lista de la carpeta elegida) los copia dentro.
+  El original de Windows no se toca, y Ctrl+Z quita la copia. Ctrl+Z tambien quita una carpeta recien creada (si sigue vacia).
+- Los cambios de nombre hechos en Windows aparecen solos.
+- Al mover un sonido a otra carpeta conserva su color.
+- Al dar color a una palabra en Ajustes > Colores cambian tambien los sonidos que ya tenian otro color.
 - Programa > Guardar Preset: guarda ajustes, atajos, etiquetas, busquedas, sugerencias, modo, carpetas y datos. Al cargarlo se suma a lo que ya tienes.
-- Programa > Guardar Default: el programa se abrira siempre asi; lo que cambies despues se pierde al cerrar si no vuelves a guardarlo.
+- Programa > Guardar Default: guarda la configuracion para volver a ella con "Cargar Default". Lo que cambies despues tambien se conserva.
 
 ## Datos en los archivos
 - Lo que edites (Nombre, Autor, BPM, Nota, Tipo, Comentario, Etiqueta y color) se escribe como ID3v2 dentro
