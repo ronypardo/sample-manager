@@ -530,9 +530,12 @@ static juce::var merged (const juce::var& disk, const juce::var& base, const juc
 void Library::save() const
 {
     const juce::ScopedLock sl (lock);
-    const auto disk = juce::JSON::parse (store);
-    edits = merged (disk["edits"], baseEdits, edits);
-    settings = merged (disk["settings"], baseSettings, settings);
+    if (store.getLastModificationTime().toMilliseconds() != storeTime || store.getSize() != storeSize)
+    {
+        const auto disk = juce::JSON::parse (store);
+        edits = merged (disk["edits"], baseEdits, edits);
+        settings = merged (disk["settings"], baseSettings, settings);
+    }
     baseEdits = edits.clone();
     baseSettings = settings.clone();
     auto root = makeObject();
@@ -553,6 +556,8 @@ void Library::save() const
     root.getDynamicObject()->setProperty ("settings", settings);
     store.getParentDirectory().createDirectory();
     store.replaceWithText (juce::JSON::toString (root));
+    storeTime = store.getLastModificationTime().toMilliseconds();
+    storeSize = store.getSize();
 }
 
 void Library::rescan()
@@ -680,7 +685,7 @@ bool Library::createFolder (const juce::File& folder)
     return true;
 }
 
-void Library::copyInto (const juce::StringArray& paths, const juce::File& folder, int& failed)
+void Library::bringInto (const juce::StringArray& paths, const juce::File& folder, int& failed)
 {
     stopThread (10000);
     failed = 0;
@@ -692,14 +697,15 @@ void Library::copyInto (const juce::StringArray& paths, const juce::File& folder
         auto to = folder.getChildFile (from.getFileName());
         if (to == from) continue;
         if (to.exists()) to = to.getNonexistentSibling();
-        const auto copy = backups.getChildFile (juce::Uuid().toString() + from.getFileExtension());
-        backups.createDirectory();
-        if (! from.copyFileTo (to) || ! from.copyFileTo (copy)) { ++failed; continue; }
-        // "Borrar otra vez" es lo que hace Ctrl+Z con lo que se agrego
-        before.removed.push_back ({ to, copy });
-        before.removeAgain = true;
+        if (! from.moveFileTo (to)) { ++failed; continue; }
+        // Ctrl+Z lo devuelve a donde estaba
+        before.moves.push_back ({ from, to });
+        const juce::ScopedLock sl (lock);
+        const int loose = looseFiles.indexOf (from.getFullPathName());
+        if (loose >= 0) looseFiles.set (loose, to.getFullPathName());
     }
-    if (! before.removed.empty()) remember (std::move (before));
+    if (! before.moves.empty()) remember (std::move (before));
+    save();
     startThread();
     sendChangeMessage();
 }
@@ -806,22 +812,34 @@ void Library::followFiles (const juce::Array<juce::File>& files)
     if (changed) save();
 }
 
-void Library::rememberFiles (const juce::Array<juce::File>& files)
+void Library::rememberFiles (const juce::Array<juce::File>& files, const juce::StringArray& fresh)
 {
-    std::map<juce::String, juce::String> found;
+    std::map<juce::String, juce::String> found, known;
+    {
+        const juce::ScopedLock sl (lock);
+        known = fileIds;
+    }
+    const std::set<juce::String> changedFiles (fresh.begin(), fresh.end());
     for (auto& f : files)
     {
         if (threadShouldExit()) return;
-        found[f.getFullPathName()] = juce::String (f.getFileIdentifier());
+        const auto path = f.getFullPathName();
+        // Preguntar el identificador abre el archivo: solo se hace con los nuevos o cambiados
+        const auto had = known.find (path);
+        found[path] = had != known.end() && had->second != "0" && changedFiles.count (path) == 0 ? had->second
+                                                                                             : juce::String (f.getFileIdentifier());
     }
     bool changed = false;
     {
         const juce::ScopedLock sl (lock);
         // Lo de un disco desconectado no se olvida
-        for (auto& entry : fileIds)
-            for (auto& r : folders)
-                if (! juce::File (r).isDirectory() && juce::File (entry.first).isAChildOf (juce::File (r)))
-                    found[entry.first] = entry.second;
+        juce::Array<juce::File> missing;
+        for (auto& r : folders)
+            if (! juce::File (r).isDirectory()) missing.add (juce::File (r));
+        if (! missing.isEmpty())
+            for (auto& entry : fileIds)
+                for (auto& r : missing)
+                    if (juce::File (entry.first).isAChildOf (r)) found[entry.first] = entry.second;
         changed = found != fileIds;
         fileIds = std::move (found);
     }
@@ -844,16 +862,25 @@ void Library::rememberDirectories()
         const juce::ScopedLock sl (lock);
         roots = folders;
     }
-    std::map<juce::String, juce::String> found;
+    std::map<juce::String, juce::String> found, known;
+    {
+        const juce::ScopedLock sl (lock);
+        known = dirIds;
+    }
+    auto identify = [&known] (const juce::File& dir)
+    {
+        const auto had = known.find (dir.getFullPathName());
+        return had != known.end() && had->second != "0" ? had->second : juce::String (dir.getFileIdentifier());
+    };
     for (auto& r : roots)
     {
         const juce::File root (r);
         if (! root.isDirectory()) continue;
-        found[r] = juce::String (root.getFileIdentifier());
+        found[r] = identify (root);
         for (const auto& entry : juce::RangedDirectoryIterator (root, true, "*", juce::File::findDirectories))
         {
             if (threadShouldExit()) return;
-            found[entry.getFile().getFullPathName()] = juce::String (entry.getFile().getFileIdentifier());
+            found[entry.getFile().getFullPathName()] = identify (entry.getFile());
         }
     }
     bool changed = false;
@@ -1022,14 +1049,28 @@ void Library::run()
         }
         return false;
     };
+    // La fecha de cada audio viene con la lista de la carpeta: no hay que preguntar archivo por archivo
+    std::vector<juce::int64> times;
+    std::set<juce::String> listed;
+    auto add = [&] (const juce::File& f, juce::int64 time)
+    {
+       #if JUCE_WINDOWS
+        const auto name = f.getFullPathName().toLowerCase();
+       #else
+        const auto name = f.getFullPathName();
+       #endif
+        if (! listed.insert (name).second) return;
+        files.add (f);
+        times.push_back (time);
+    };
     for (auto& d : dirs)
         for (const auto& entry : juce::RangedDirectoryIterator (juce::File (d), true, audioPattern, juce::File::findFiles))
         {
             if (threadShouldExit()) return;
-            if (! isHidden (entry.getFile())) files.addIfNotAlreadyThere (entry.getFile());
+            if (! isHidden (entry.getFile())) add (entry.getFile(), entry.getModificationTime().toMilliseconds());
         }
     for (auto& p : loose)
-        if (juce::File (p).existsAsFile()) files.addIfNotAlreadyThere (juce::File (p));
+        if (juce::File (p).existsAsFile()) add (juce::File (p), juce::File (p).getLastModificationTime().toMilliseconds());
 
     // La fecha de cada carpeta antes de leer: si cambia despues, se vuelve a leer
     std::map<juce::String, juce::int64> seen;
@@ -1052,6 +1093,7 @@ void Library::run()
     followFiles (files);
 
     std::vector<Sample> known, result;
+    juce::StringArray fresh;   // los que hubo que leer
     {
         const juce::ScopedLock sl (lock);
         known = samples;
@@ -1060,13 +1102,17 @@ void Library::run()
     for (auto& s : known) cache[s.file.getFullPathName()] = &s;
 
     int done = 0;
-    for (auto& f : files)
+    for (int i = 0; i < files.size(); ++i)
     {
         if (threadShouldExit()) return;
+        const auto& f = files.getReference (i);
         auto hit = cache.find (f.getFullPathName());
-        auto s = hit != cache.end() && hit->second->modified == f.getLastModificationTime().toMilliseconds() ? *hit->second : analyse (f);
+        const bool same = hit != cache.end() && hit->second->modified / 1000 == times[(size_t) i] / 1000;
+        if (hit != cache.end() && ! same) fresh.add (f.getFullPathName());
+        auto s = same ? *hit->second : analyse (f);
         result.push_back (std::move (s));
-        if (++done % 100 == 0)
+        // Solo la primera vez se va mostrando por partes: al releer, la lista cambia de una sola vez
+        if (++done % 100 == 0 && known.empty())
         {
             {
                 const juce::ScopedLock sl (lock);
@@ -1084,7 +1130,7 @@ void Library::run()
     }
     sendChangeMessage();
     rememberDirectories();
-    rememberFiles (files);
+    rememberFiles (files, fresh);
     const juce::ScopedLock sl (lock);
     stamps = std::move (seen);
 }

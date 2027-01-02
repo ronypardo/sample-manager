@@ -46,8 +46,8 @@ public:
     bool moveFolder (const juce::File& from, const juce::File& to);
     // Crea una carpeta nueva (Ctrl+Z la quita)
     bool createFolder (const juce::File& folder);
-    // Copia audios de fuera dentro de una carpeta (Ctrl+Z quita las copias)
-    void copyInto (const juce::StringArray& paths, const juce::File& folder, int& failed);
+    // Mueve audios de fuera dentro de una carpeta (Ctrl+Z los devuelve)
+    void bringInto (const juce::StringArray& paths, const juce::File& folder, int& failed);
     // Algo cambio en las carpetas desde fuera del programa?
     bool changedOnDisk();
     juce::StringArray getExcluded() const;
@@ -101,7 +101,7 @@ private:
     // Lo guardado la ultima vez: solo se escribe encima lo que cambio aqui (programa y VST3 a la vez)
     mutable juce::var baseEdits, baseSettings;
     void followFiles (const juce::Array<juce::File>&);
-    void rememberFiles (const juce::Array<juce::File>&);
+    void rememberFiles (const juce::Array<juce::File>&, const juce::StringArray& fresh);
     std::map<juce::String, juce::String> fileIds;   // audio -> identificador en el disco
     std::map<juce::String, juce::int64> stamps;     // carpeta -> fecha de cambio
     void keepGroup (const juce::String& path, const juce::File& from);
@@ -147,4 +147,5 @@ private:
     std::map<juce::String, juce::String> dirIds;   // carpeta -> identificador en el disco
     mutable juce::var edits, settings;
     juce::File store, backups;
+    mutable juce::int64 storeTime = 0, storeSize = -1;   // como quedo library.json la ultima vez que se escribio
 };

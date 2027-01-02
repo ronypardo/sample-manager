@@ -609,7 +609,7 @@ struct SoundCell : juce::Component
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat();
-        if (row.child) r.removeFromLeft (43.5f);   // igual que la onda de la cabeza del pack
+        if (row.child) r.removeFromLeft (37.0f);   // igual que la onda de la cabeza del pack
         const auto colour = colourFor (row.s);
         const float h = r.getHeight();
 
@@ -617,7 +617,7 @@ struct SoundCell : juce::Component
         {
             // dos muestras = dos capas; tres o mas = tres capas
             const int layers = juce::jmin (3, row.count);
-            auto cap = r.removeFromLeft (37.5f);   // tres capas ocupan lo mismo que dos: las ondas ganan sitio
+            auto cap = r.removeFromLeft (36.0f);   // tres capas ocupan lo mismo que dos: las ondas ganan sitio
             for (int layer = layers - 1; layer >= 0; --layer)
             {
                 const float x = 1.0f + (layers > 2 ? 4.5f : 6.5f) * (float) layer;
@@ -633,7 +633,7 @@ struct SoundCell : juce::Component
             else          arrow.addTriangle (x + 10, y - 7, x + 22, y, x + 10, y + 7);
             g.setColour (juce::Colours::white);
             g.fillPath (arrow);
-            r.removeFromLeft (6);
+            r.removeFromLeft (1);
         }
 
         g.setColour (colour);
@@ -677,7 +677,7 @@ struct SoundCell : juce::Component
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        onCap = row.pack && ! e.mods.isPopupMenu() && e.x < (row.child ? 12 : 0) + 41;
+        onCap = row.pack && ! e.mods.isPopupMenu() && e.x < (row.child ? 12 : 0) + 37;
         if (! onCap && events.press) events.press (e);
     }
     void mouseDrag (const juce::MouseEvent& e) override { if (! onCap && events.drag) events.drag (e); }
@@ -1504,10 +1504,12 @@ const Action actions[] = {
     { "swap", "Intercambiar similares", 0, 0 },
     { "favourite", "Marcar o quitar favorito", 'F', 0, "Sonidos" },
     { "rename", "Renombrar sonidos", 'R', 0 },
+    { "fastname", "Cambiar nombre r\xc3\xa1pido", 'N', 0 },
     { "preview", "Escuchar al renombrar", '|', 0 },
     { "open", "Abrir ubicaci\xc3\xb3n", 'A', 0 },
     { "delete", "Eliminar sample", juce::KeyPress::deleteKey, 0 },
     { "add", "Agregar carpeta", 0, 0 },
+    { "newfolder", "Nueva carpeta", 'N', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier },
     { "refresh", "Actualizar", juce::KeyPress::F5Key, 0 },
     { "settings", "Abrir Ajustes", 0, 0, "Programa" },
     { "undo", "Deshacer", 'Z', juce::ModifierKeys::commandModifier },
@@ -2124,9 +2126,9 @@ struct Option { juce::String name, text; };
 
 std::vector<Option> defaultOptions()
 {
-    return { { "Nombre", "{Nombre}" }, { "Carpeta", "{Carpeta}" }, { "Etiqueta", "{Etiqueta}" }, { "BPM", "{BPM}" },
-             { "Nota", "{Nota}" }, { "Autor", "{Autor}" }, { "Tipo", "{Tipo}" }, { "01,02,03", "{num}" },
-             { juce::String::fromUTF8 ("\xc2\xb9,\xc2\xb2,\xc2\xb3"), "{sup}" } };
+    return { { "Carpeta", "{Carpeta}" }, { "Nombre", "{Nombre}" }, { "Autor", "{Autor}" }, { "BPM", "{BPM}" },
+             { "Nota", "{Nota}" }, { "Tipo", "{Tipo}" }, { "Comentario", "{Comentario}" }, { "Etiqueta", "{Etiqueta}" },
+             { "01,02,03", "{num}" }, { juce::String::fromUTF8 ("\xc2\xb9,\xc2\xb2,\xc2\xb3"), "{sup}" } };
 }
 
 juce::String capitalised (const juce::String& s) { return s.substring (0, 1).toUpperCase() + s.substring (1); }
@@ -2383,15 +2385,30 @@ struct RenameCard : juce::Component
     {
         auto text = name.getText();
         const int at = text.indexOfIgnoreCase (value);
-        // Todo va justo donde esta el cursor, con los espacios que se quieran
+        // Va donde esta el cursor, y los espacios se ponen solos
         const auto marked = name.getHighlightedRegion();
-        if (at >= 0) name.setText (text.substring (0, at) + text.substring (at + value.length()), false);
-        else if (marked.getLength() == text.length())
+        if (at >= 0)
         {
-            name.setText (text.isEmpty() ? value : text + " " + value, false);
+            auto rest = text.substring (0, at) + text.substring (at + value.length());
+            while (rest.contains ("  ")) rest = rest.replace ("  ", " ");
+            name.setText (rest.trim(), false);
             name.moveCaretToEnd();
         }
-        else name.insertTextAtCaret (value);
+        else if (marked.getLength() == text.length())
+        {
+            name.setText (text.trim().isEmpty() ? value : text.trimEnd() + " " + value, false);
+            name.moveCaretToEnd();
+        }
+        else
+        {
+            const int from = marked.isEmpty() ? name.getCaretPosition() : marked.getStart();
+            const int to = marked.isEmpty() ? from : marked.getEnd();
+            const auto before = text.substring (0, from), after = text.substring (to);
+            juce::String piece = value;
+            if (before.isNotEmpty() && ! before.endsWithChar (' ')) piece = " " + piece;
+            if (after.isNotEmpty() && ! after.startsWithChar (' ')) piece += " ";
+            name.insertTextAtCaret (piece);
+        }
         name.grabKeyboardFocus();
         styleTokens();
         repaint();
@@ -2518,8 +2535,15 @@ struct RenameCard : juce::Component
         auto out = name.getText().trim();
         const std::pair<const char*, juce::String> values[] = {
             { "{nombre}", s.file.getFileNameWithoutExtension() }, { "{carpeta}", s.file.getParentDirectory().getFileName() },
-            { "{etiqueta}", s.tag }, { "{bpm}", s.bpm }, { "{nota}", s.key }, { "{autor}", s.author }, { "{tipo}", s.type } };
-        for (auto& v : values) out = out.replace (v.first, v.second, true);
+            { "{etiqueta}", s.tag }, { "{bpm}", s.bpm }, { "{nota}", s.key }, { "{autor}", s.author }, { "{tipo}", s.type },
+            { "{comentario}", s.comment } };
+        for (auto& v : values)
+        {
+            // Si un sonido no tiene ese dato, no queda un espacio de mas
+            if (v.second.isEmpty())
+                out = out.replace (juce::String (" ") + v.first, {}, true).replace (juce::String (v.first) + " ", {}, true);
+            out = out.replace (v.first, v.second, true);
+        }
         return format.apply (out);
     }
 
@@ -3157,6 +3181,7 @@ public:
                 });
             folderBox.repaint();
             refresh();
+            if (dawPanel == 0) folderBox.grabKeyboardFocus();
         };
         folderModel.onToggle = [this] (int row) { toggleFolder (folderModel.folders[row - 1]); };
         folderModel.onRemove = [this, weak = juce::Component::SafePointer<Editor> (this)] (int row)
@@ -3164,7 +3189,12 @@ public:
             juce::MessageManager::callAsync ([safe = weak, path = folderModel.folders[row - 1]]
                                              { if (safe != nullptr) safe->removeFolderRow (path); });
         };
-        folderModel.onMenu = [this] (int row) { showFolderMenu (row); };
+        folderModel.onMenu = [this] (int row)
+        {
+            selectFolder (row);
+            folderBox.grabKeyboardFocus();
+            showFolderMenu (row);
+        };
         folderBox.addMouseListener (&folderDrag, true);
         folderDrag.owner = this;
         refreshButton.onClick = [this] { run ("refresh"); };
@@ -3182,7 +3212,15 @@ public:
             updateCount();
         };
         addChildComponent (countHint);
-        gapKeys.handle = [this] (const juce::KeyPress& key) { return navKey (key) || rangeKey (key); };
+        gapKeys.handle = [this] (const juce::KeyPress& key)
+        {
+            if (navKey (key) || rangeKey (key)) return true;
+            if (key == juce::KeyPress (juce::KeyPress::leftKey) && overlay == nullptr && similarTo.isEmpty())
+                return packArrow (-1) || backToFolders();
+            return false;
+        };
+        folderKeys.handle = [this] (const juce::KeyPress& key) { return folderKey (key); };
+        folderBox.addKeyListener (&folderKeys);
         table.addKeyListener (&gapKeys);
         folderBox.setModel (&folderModel);
         folderBox.setRowHeight (48);
@@ -3273,6 +3311,7 @@ public:
     {
         saveWindowSize();
         table.removeKeyListener (&gapKeys);
+        folderBox.removeKeyListener (&folderKeys);
         folderBox.removeMouseListener (&folderDrag);
         juce::PopupMenu::dismissAllActiveMenus();
         proc.library.removeChangeListener (this);
@@ -3290,9 +3329,38 @@ public:
         {
             if (safe == nullptr) return;
             if (auto* window = safe->findParentComponentOfClass<juce::DocumentWindow>())
-                if (! window->isUsingNativeTitleBar()) window->setUsingNativeTitleBar (true);
+                if (! window->isUsingNativeTitleBar())
+                {
+                    // Con boton de maximizar, para usarlo en toda la pantalla
+                    window->setTitleBarButtonsRequired (juce::DocumentWindow::allButtons, false);
+                    window->setResizable (true, false);
+                    window->setUsingNativeTitleBar (true);
+                    if (auto* editor = dynamic_cast<Editor*> (safe.getComponent())) editor->restoreMaximised();
+                }
             if (auto* editor = dynamic_cast<Editor*> (safe.getComponent()))
                 if (editor->isShowing()) editor->table.grabKeyboardFocus();
+        });
+    }
+
+    // ---------- ventana maximizada (solo el programa, no dentro del DAW) ----------
+    juce::ResizableWindow* ownWindow() const
+    {
+        if (proc.wrapperType != juce::AudioProcessor::wrapperType_Standalone) return nullptr;
+        return findParentComponentOfClass<juce::ResizableWindow>();
+    }
+    bool isMaximised() const
+    {
+        auto* window = ownWindow();
+        return window != nullptr && window->isOnDesktop() && window->isFullScreen();
+    }
+    // Si se cerro maximizada, vuelve a abrir asi
+    void restoreMaximised()
+    {
+        if (! (bool) proc.library.getSetting ("maximised", false)) return;
+        juce::Timer::callAfterDelay (450, [safe = juce::Component::SafePointer<Editor> (this)]
+        {
+            if (safe == nullptr) return;
+            if (auto* window = safe->ownWindow()) window->setFullScreen (true);
         });
     }
 
@@ -3342,8 +3410,10 @@ public:
         if (! outside.isEmpty())
         {
             int failed = 0;
-            proc.library.copyInto (outside, juce::File (target), failed);
-            if (failed > 0) message ("No se pudieron copiar algunos audios a esa carpeta.");
+            proc.stop();
+            proc.release();
+            proc.library.bringInto (outside, juce::File (target), failed);
+            if (failed > 0) message (tr8 ("No se pudieron mover algunos audios. Puede que est\xc3\xa9n abiertos en otro programa."));
         }
         if (! other.isEmpty()) proc.library.addPaths (other);
     }
@@ -4087,7 +4157,10 @@ public:
     void saveWindowSize()
     {
         const int w = roomW > 0 ? roomW : getWidth(), h = roomW > 0 ? roomH : getHeight();
-        if (w > 0) proc.library.setSetting (daw ? "sizeDaw" : "sizeFull", juce::String (w) + "," + juce::String (h));
+        const bool big = isMaximised();
+        if (ownWindow() != nullptr) proc.library.setSetting ("maximised", big);
+        // Maximizada no cambia el tamano al que vuelve al restaurar
+        if (w > 0 && ! big) proc.library.setSetting (daw ? "sizeDaw" : "sizeFull", juce::String (w) + "," + juce::String (h));
     }
 
     void applyMode()
@@ -4113,12 +4186,12 @@ public:
         const int w = saved.size() == 2 ? saved[0].getIntValue() : (daw ? 440 : 1280);
         const int h = saved.size() == 2 ? saved[1].getIntValue() : height;
         applyLimits();
-        const juce::Point<int> wanted (juce::jlimit (limits.x, daw ? 1000 : 2600, w), juce::jlimit (limits.y, 1600, h));
+        const juce::Point<int> wanted (juce::jlimit (limits.x, 10000, w), juce::jlimit (limits.y, 10000, h));
         setSize (wanted.x, wanted.y);
         // La ventana del .exe agranda un poco al editor al crearse: se vuelve a poner el tamano pedido
         juce::Timer::callAfterDelay (200, [safe = juce::Component::SafePointer<Editor> (this), wanted]
         {
-            if (safe != nullptr && safe->roomW == 0) safe->setSize (wanted.x, wanted.y);
+            if (safe != nullptr && safe->roomW == 0 && ! safe->isMaximised()) safe->setSize (wanted.x, wanted.y);
         });
         resized();
     }
@@ -4126,6 +4199,7 @@ public:
     void setMode (int mode)
     {
         saveWindowSize();
+        if (isMaximised()) ownWindow()->setFullScreen (false);
         proc.library.setSetting (modeKey(), mode);
         applyMode();
         reload();
@@ -4425,7 +4499,8 @@ public:
         for (auto& r : rows)
             if (r.pack && r.packKey == item.packKey) members = r.members;
         if (members.isEmpty()) return false;
-        const int at = juce::jmax (0, members.indexOf (item.s.file.getFullPathName()));
+        const int at = juce::jmax (0, members.indexOf (selected));
+        if (step < 0 && at == 0) return false;
         const int next = juce::jlimit (0, members.size() - 1, at + step);
         byMouse = true;
         goTo (members[next]);
@@ -4435,6 +4510,83 @@ public:
     }
 
     // ---------- carpetas ----------
+    // Hay una carpeta "con el teclado": arriba/abajo cambian de carpeta
+    bool onFolders() const { return folderBox.isShowing() && folderBox.hasKeyboardFocus (true); }
+
+    void selectFolder (int row)
+    {
+        ++pickSerial;
+        folderModel.chosen = row;
+        folderFilter = row == 0 ? juce::String() : folderModel.folders[row - 1];
+        folderBox.scrollToEnsureRowIsOnscreen (row);
+        folderBox.repaint();
+        table.deselectAllRows();
+        marked.clear();
+        lastColoured.clear();
+        refresh();
+        if (! rows.empty()) table.scrollToEnsureRowIsOnscreen (0);
+    }
+
+    bool folderKey (const juce::KeyPress& key)
+    {
+        if (overlay != nullptr || similarTo.isNotEmpty()) return false;
+        const int row = folderModel.chosen;
+        const auto plain = [&key] (int code) { return key == juce::KeyPress (code); };
+        if (plain (juce::KeyPress::upKey) || plain (juce::KeyPress::downKey))
+        {
+            const int next = juce::jlimit (0, folderModel.folders.size(), row + (plain (juce::KeyPress::upKey) ? -1 : 1));
+            if (next != row) selectFolder (next);
+            return true;
+        }
+        if (plain (juce::KeyPress::rightKey))
+        {
+            if (rows.empty()) return true;
+            table.grabKeyboardFocus();
+            if (table.getNumSelectedRows() == 0) table.selectRow (0);
+            return true;
+        }
+        if (plain (juce::KeyPress::leftKey)) return true;
+        // Enter abre o cierra las carpetas de dentro
+        if (plain (juce::KeyPress::returnKey))
+        {
+            if (row > 0 && row <= folderModel.folders.size() && folderModel.subs[(size_t) row - 1])
+            {
+                toggleFolder (folderModel.folders[row - 1]);
+                folderBox.grabKeyboardFocus();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // De los sonidos se vuelve a la carpeta elegida
+    bool backToFolders()
+    {
+        if (overlay != nullptr || similarTo.isNotEmpty() || ! folderBox.isShowing()) return false;
+        folderBox.grabKeyboardFocus();
+        folderBox.scrollToEnsureRowIsOnscreen (folderModel.chosen);
+        return true;
+    }
+
+    // Tecla N: cambiar el nombre de la carpeta o del sonido donde estas
+    void quickName()
+    {
+        if (onFolders())
+        {
+            if (folderModel.chosen > 0 && folderModel.chosen <= folderModel.folders.size())
+                askFolderName (folderModel.folders[folderModel.chosen - 1], false);
+            return;
+        }
+        const int row = table.getSelectedRow();
+        if (row < 0 || row >= (int) rows.size()) return;
+        if (! columnBar.visible[0]) { run ("rename"); return; }
+        const auto path = selected.isNotEmpty() ? selected : rows[(size_t) row].s.file.getFullPathName();
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Editor> (this), path]
+        {
+            if (safe != nullptr) safe->openCell (path, 0, false);
+        });
+    }
+
     void buildFolders()
     {
         auto& f = folderModel;
@@ -4512,7 +4664,19 @@ public:
         m.addItem ("Ver solo esta carpeta", true, flatFolders.contains (path), [safe, path] { if (safe != nullptr) safe->toggleFlat (path); });
         m.addSeparator();
         m.addItem ("Quitar carpeta", [safe, path] { if (safe != nullptr) safe->removeFolderRow (path); });
-        m.showMenuAsync (juce::PopupMenu::Options().withStandardItemHeight (32));
+        const auto mouse = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+        m.showMenuAsync (juce::PopupMenu::Options().withStandardItemHeight (32).withTargetScreenArea ({ mouse.x, mouse.y, 1, 1 }),
+                         [safe, row] (int chosenItem)
+        {
+            if (safe == nullptr || chosenItem != 0) return;
+            // Se cerro con clic derecho sobre otra carpeta: el menu pasa a esa
+            auto source = juce::Desktop::getInstance().getMainMouseSource();
+            const auto at = safe->getLocalPoint (nullptr, source.getScreenPosition()).roundToInt();
+            const int other = safe->folderRowAt (at);
+            if (other > 0 && other != row && (juce::ModifierKeys::currentModifiers.isPopupMenu()
+                                              || juce::ModifierKeys::getCurrentModifiersRealtime().isPopupMenu()))
+                if (safe->folderModel.onMenu) safe->folderModel.onMenu (other);
+        });
     }
 
     void askFolderName (const juce::String& path, bool create)
@@ -4740,14 +4904,33 @@ public:
 
     std::vector<Option> storedOptions() const
     {
-        if (proc.library.getSetting ("renameOptions", {}).getArray() == nullptr) return defaultOptions();
+        const auto defaults = defaultOptions();
+        if (proc.library.getSetting ("renameOptions", {}).getArray() == nullptr) return defaults;
         std::vector<Option> result;
         for (auto& line : stored ("renameOptions"))
             result.push_back ({ line.upToFirstOccurrenceOf ("\t", false, false), line.fromFirstOccurrenceOf ("\t", false, false) });
-        // Opciones guardadas antes de que existieran los botones de numeros: se suman una vez
-        if (! (bool) proc.library.getSetting ("renameNumberButtons", false))
-            for (auto& d : defaultOptions())
-                if (d.text == "{num}" || d.text == "{sup}") result.push_back (d);
+        auto has = [&result] (const juce::String& text)
+        {
+            for (auto& o : result) if (o.text.equalsIgnoreCase (text)) return true;
+            return false;
+        };
+        // Opciones guardadas antes de que existieran estos botones: se suman una vez
+        for (auto& d : defaults)
+        {
+            const bool numbers = d.text == "{num}" || d.text == "{sup}";
+            if (has (d.text)) continue;
+            if ((numbers && ! (bool) proc.library.getSetting ("renameNumberButtons", false))
+                || (d.text == "{Comentario}" && ! (bool) proc.library.getSetting ("renameCommentButton", false)))
+                result.push_back (d);
+        }
+        // Siempre en el mismo orden; las personalizadas van al final
+        auto place = [&defaults] (const Option& o)
+        {
+            for (size_t i = 0; i < defaults.size(); ++i)
+                if (defaults[i].text.equalsIgnoreCase (o.text)) return (int) i;
+            return (int) defaults.size();
+        };
+        std::stable_sort (result.begin(), result.end(), [&place] (const Option& a, const Option& b) { return place (a) < place (b); });
         return result;
     }
 
@@ -4804,6 +4987,7 @@ public:
                 proc.library.setSetting ("renameSuper", card.raised);
             }
             proc.library.setSetting ("renameNumberButtons", true);
+            proc.library.setSetting ("renameCommentButton", true);
         };
         renameCard->setSize (RenameCard::mainWidth + (advanced ? RenameCard::sideWidth_ : 0), RenameCard::cardHeight);
         renameCard->setCentrePosition (getLocalBounds().getCentre());
@@ -5001,6 +5185,13 @@ public:
             for (int i = 0; i < 9; ++i) if (colourKey (i) == number) swatch = i;
             filterColour (swatch);
         }
+        else if (id == "fastname") quickName();
+        else if (id == "newfolder")
+        {
+            if (folderModel.chosen > 0 && folderModel.chosen <= folderModel.folders.size())
+                askFolderName (folderModel.folders[folderModel.chosen - 1], true);
+            else message ("Primero elige la carpeta donde quieres crear la nueva.");
+        }
         else if (id == "count")
         {
             showCount = ! showCount;
@@ -5159,8 +5350,8 @@ public:
             chooseSimilar (similarIndex < 0 ? 0 : juce::jlimit (0, cards.size() - 1, similarIndex + step));
             return true;
         }
-        if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
-            return packArrow (key == juce::KeyPress::leftKey ? -1 : 1);
+        if (key == juce::KeyPress::rightKey) return packArrow (1);
+        if (key == juce::KeyPress::leftKey) return packArrow (-1) || backToFolders();
         if ((! up && ! down) || rows.empty()) return false;
         const int row = table.getSelectedRow();
         table.selectRow (juce::jlimit (0, (int) rows.size() - 1, row < 0 ? 0 : row + (up ? -1 : 1)));
@@ -5315,11 +5506,11 @@ private:
             }
     }
 
-    // Cuantos hay elegidos, cuando son mas de dos
+    // Cuantos hay elegidos, desde dos
     void updateCount()
     {
         const int count = table.getNumSelectedRows() > 0 ? selectedPaths().size() : 0;
-        const bool show = showCount && count > 2 && similarTo.isEmpty() && overlay == nullptr && dawPanel == 0;
+        const bool show = showCount && count >= 2 && similarTo.isEmpty() && overlay == nullptr && dawPanel == 0;
         if (show)
         {
             const auto column = columnBar.columns().at (soundColumn);
@@ -5473,8 +5664,10 @@ private:
         std::stable_sort (all.begin(), all.end(), [] (const Sample& a, const Sample& b)
                               { return sortName (a.shown).compareNatural (sortName (b.shown)) < 0; });
         searches = stored (searchesKey());
+        std::map<juce::String, int> perDir;
+        for (auto& s : all) ++perDir[s.file.getParentDirectory().getFullPathName()];
         watched.clear();
-        for (auto& s : all) watched.addIfNotAlreadyThere (s.file.getParentDirectory().getFullPathName());
+        for (auto& d : perDir) watched.add (d.first);
         buildFolders();
         for (auto& f : folderModel.folders) watched.addIfNotAlreadyThere (f);
         folderModel.counts.assign ((size_t) folderModel.folders.size() + 1, 0);
@@ -5482,8 +5675,10 @@ private:
         for (int i = 0; i < folderModel.folders.size(); ++i)
         {
             const juce::File dir (folderModel.folders[i]);
-            for (auto& s : all)
-                if (inFolder (s.file, folderModel.folders[i])) ++folderModel.counts[(size_t) i + 1];
+            const bool flat = flatFolders.contains (folderModel.folders[i]);
+            for (auto& d : perDir)
+                if (juce::File (d.first) == dir || (! flat && juce::File (d.first).isAChildOf (dir)))
+                    folderModel.counts[(size_t) i + 1] += d.second;
         }
         if (folderFilter.isNotEmpty() && ! juce::File (folderFilter).isDirectory()) folderFilter.clear();
         folderModel.chosen = juce::jmax (0, folderModel.folders.indexOf (folderFilter) + 1);
@@ -5678,7 +5873,7 @@ private:
     void applyLimits()
     {
         limits = minimumSize();
-        setResizeLimits (limits.x, limits.y, daw ? 1000 : 2600, 1600);
+        setResizeLimits (limits.x, limits.y, 10000, 10000);
     }
 
     void updateLimits()
@@ -6301,7 +6496,7 @@ private:
     RefreshIcon refreshButton;
     CountLabel countHint;
     ColourDots colourDots;
-    RenameCard::PreviewKeys gapKeys;
+    RenameCard::PreviewKeys gapKeys, folderKeys;
     struct FolderDrag : juce::MouseListener
     {
         Editor* owner = nullptr;

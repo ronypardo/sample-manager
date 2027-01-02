@@ -57,8 +57,13 @@
   y otro clic los muestra todos. Ctrl+1 a Ctrl+9 hace lo mismo desde el teclado (tambien en Modo Daw).
 - La lista va en orden alfabetico, con los packs en su sitio.
 - Clic derecho en una carpeta > "Ver solo esta carpeta": no muestra ni cuenta lo de sus subcarpetas.
-- Arrastrar audios desde Windows sobre una carpeta o subcarpeta (o sobre la lista de la carpeta elegida) los copia dentro.
-  El original de Windows no se toca, y Ctrl+Z quita la copia. Ctrl+Z tambien quita una carpeta recien creada (si sigue vacia).
+- Arrastrar audios desde Windows sobre una carpeta o subcarpeta (o sobre la lista de la carpeta elegida) los MUEVE dentro.
+  Ctrl+Z los devuelve a donde estaban. Ctrl+Z tambien quita una carpeta recien creada (si sigue vacia).
+- Carpetas con el teclado: arriba / abajo cambia de carpeta y muestra sus sonidos; derecha pasa a los sonidos; izquierda
+  vuelve a las carpetas (dentro de un pack, primero retrocede por sus sonidos). Enter abre o cierra las carpetas de dentro.
+- N cambia rapido el nombre del sonido o de la carpeta donde estas. Ctrl+Shift+N crea una carpeta dentro de la elegida.
+- El programa se puede maximizar y recuerda si lo cerraste asi.
+- En Renombrar, cada opcion se agrega con su espacio; tambien esta Comentario.
 - Los cambios de nombre hechos en Windows aparecen solos.
 - Al mover un sonido a otra carpeta conserva su color.
 - Al dar color a una palabra en Ajustes > Colores cambian tambien los sonidos que ya tenian otro color.
