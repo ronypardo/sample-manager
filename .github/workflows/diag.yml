@@ -1,0 +1,28 @@
+name: Diagnostico
+on:
+  push:
+    branches: [diag]
+jobs:
+  diag:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar con simbolos
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob1 /Zi /DNDEBUG" "-DCMAKE_EXE_LINKER_FLAGS=/DEBUG"
+          cmake --build build --config Release --parallel --target SampleManager_Standalone
+      - name: Probar
+        shell: pwsh
+        run: |
+          $exe = "$env:GITHUB_WORKSPACE\build\SampleManager_artefacts\Release\Standalone\Sample Manager.exe"
+          ./diag/run.ps1 $exe "v17 limpio"
+          Remove-Item -Recurse -Force "$env:APPDATA\SampleManager", "$env:APPDATA\Sample Manager*" -ErrorAction SilentlyContinue
+          python diag/data.py
+          ./diag/run.ps1 $exe "v17 con biblioteca"
+          ./diag/run.ps1 $exe "v17 segunda vez"
+          foreach ($v in 16, 17) {
+            Invoke-WebRequest "https://github.com/ronypardo/sample-manager/releases/download/v1.0.$v/SampleManager-Instalador.exe" -OutFile "s$v.exe"
+            Start-Process ".\s$v.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+            ./diag/run.ps1 "$env:ProgramFiles\Sample Manager\Sample Manager.exe" "instalado v$v"
+          }
