@@ -3135,6 +3135,165 @@ public:
         similarButton.bold = true;
         similarButton.onClick = [this] { openSimilar(); };
         addChildComponent (colourDots);
+        colourDots.onPick = [this] (int n) { filterColour (n); };
+
+        playButton.onClick = [this]
+        {
+            if (proc.transport.isPlaying()) proc.stop();
+            else if (selected.isNotEmpty()) audition (selected);
+        };
+        addAndMakeVisible (playButton);
+
+        folderModel.onPick = [this, weak = juce::Component::SafePointer<Editor> (this)] (int row)
+        {
+            folderModel.chosen = row;
+            folderFilter = row == 0 ? juce::String() : folderModel.folders[row - 1];
+            // En Modo Daw la ventana se cierra sola, dejando tiempo para un doble clic o un arrastre
+            const int serial = ++pickSerial;
+            if (dawPanel == 1)
+                juce::Timer::callAfterDelay (450, [safe = weak, serial]
+                {
+                    if (safe != nullptr && serial == safe->pickSerial && safe->dawPanel == 1) safe->toggleDawPanel (1);
+                });
+            folderBox.repaint();
+            refresh();
+        };
+        folderModel.onToggle = [this] (int row) { toggleFolder (folderModel.folders[row - 1]); };
+        folderModel.onRemove = [this, weak = juce::Component::SafePointer<Editor> (this)] (int row)
+        {
+            juce::MessageManager::callAsync ([safe = weak, path = folderModel.folders[row - 1]]
+                                             { if (safe != nullptr) safe->removeFolderRow (path); });
+        };
+        folderModel.onMenu = [this] (int row) { showFolderMenu (row); };
+        folderBox.addMouseListener (&folderDrag, true);
+        folderDrag.owner = this;
+        refreshButton.onClick = [this] { run ("refresh"); };
+        sheet.refresh.onClick = [this] { run ("refresh"); };
+        addAndMakeVisible (refreshButton);
+        countHint.setFont (font (14.0f, true));
+        countHint.setJustificationType (juce::Justification::centredRight);
+        countHint.setColour (juce::Label::textColourId, fg);
+        countHint.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        countHint.onClick = [this]
+        {
+            lastColoured.clear();
+            marked.clear();
+            table.deselectAllRows();
+            updateCount();
+        };
+        addChildComponent (countHint);
+        gapKeys.handle = [this] (const juce::KeyPress& key) { return navKey (key) || rangeKey (key); };
+        table.addKeyListener (&gapKeys);
+        folderBox.setModel (&folderModel);
+        folderBox.setRowHeight (48);
+        folderBox.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        addAndMakeVisible (folderBox);
+
+        addAndMakeVisible (columnBar);
+        columnBar.onMenu = [this] (int x) { showColumnMenu (x); };
+        columnBar.onChange = [this] (bool done)
+        {
+            columnBar.repaint();
+            table.updateContent();
+            layoutRows();
+            if (! done) return;
+            juce::StringArray order, widths;
+            for (int i = 0; i < numColumns; ++i)
+            {
+                order.add (juce::String (columnBar.layout.order[i]));
+                widths.add (juce::String (columnBar.layout.width[i]));
+            }
+            proc.library.setSetting ("columnOrder", toVar (order));
+            proc.library.setSetting ("columnWidths", toVar (widths));
+            proc.library.setSetting ("starWidth", columnBar.layout.starWidth);
+            proc.library.setSetting ("dawStarWidth", columnBar.layout.dawStar);
+            proc.library.setSetting ("dawSoundWidth", columnBar.layout.dawSound);
+        };
+        table.setModel (this);
+        table.setRowHeight (rowHeight);
+        addAndMakeVisible (table);
+
+        meta.getTargets = [this] { return targetsFor (selected); };
+        for (int i = 0; i < numFields; ++i)
+        {
+            meta.cells[i].onTab = [this, i] (bool back)
+            {
+                const auto& from = meta.cells[i].targets;
+                tabFrom (from.isEmpty() ? juce::StringArray (selected) : from, i, true, false, back);
+            };
+            meta.cells[i].onSide = [this, i] (int step)
+            {
+                if (! meta.cells[i].targets.isEmpty()) sideStep (meta.cells[i], meta.cells[i].targets[0], i, true, step);
+                else sideStep (meta.cells[i], selected, i, true, step);
+            };
+            meta.cells[i].onRightClick = [this, i] { if (meta.has) showSuggestions (targetsFor (selected), i, true); };
+        }
+        meta.onEdit = [this] (juce::String field, juce::String value, juce::StringArray targets)
+        {
+            setFieldLater (targets.isEmpty() ? juce::StringArray (selected) : targets, field, value);
+        };
+        addChildComponent (meta);
+        addAndMakeVisible (bigWave);
+        bigWave.onMenu = [this] (juce::File f) { showFileMenu (f, false); };
+
+        table.setMultipleSelectionEnabled (true);
+        foldersButton.onClick = [this]
+        {
+            showFolders = foldersButton.getToggleState();
+            proc.library.setSetting ("folders", showFolders);
+            resized();
+        };
+        addAndMakeVisible (foldersButton);
+        dragHint.setFont (font (13.0f, true));
+        dragHint.setJustificationType (juce::Justification::centred);
+        dragHint.setColour (juce::Label::backgroundColourId, hover);
+        dragHint.setColour (juce::Label::outlineColourId, accent);
+        dragHint.setInterceptsMouseClicks (false, false);
+        addChildComponent (dragHint);
+
+        similarView.setViewedComponent (&similarPage, false);
+        similarView.setWantsKeyboardFocus (false);
+        similarPage.onKey = [this] (const juce::KeyPress& key) { return keyPressed (key); };
+        setWantsKeyboardFocus (true);
+        similarView.setScrollBarsShown (true, false);
+        similarPage.back.onClick = [this] { similarTo.clear(); refresh(); resized(); };
+        addChildComponent (similarView);
+        addChildComponent (sheet);
+        sheet.back.onClick = [this] { toggleDawPanel (dawPanel); };
+
+        proc.library.addChangeListener (this);
+        setResizable (true, true);
+        loadSettings();
+        applyMode();
+        reload();
+        startTimerHz (30);
+    }
+
+    ~Editor() override
+    {
+        saveWindowSize();
+        table.removeKeyListener (&gapKeys);
+        folderBox.removeMouseListener (&folderDrag);
+        juce::PopupMenu::dismissAllActiveMenus();
+        proc.library.removeChangeListener (this);
+        similarView.setViewedComponent (nullptr, false);
+        table.setModel (nullptr);
+        folderBox.setModel (nullptr);
+        setLookAndFeel (nullptr);
+    }
+
+    // En el .exe usa la barra de titulo normal de Windows (sin la franja gris con "Options")
+    void parentHierarchyChanged() override
+    {
+        if (proc.wrapperType != juce::AudioProcessor::wrapperType_Standalone) return;
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<juce::Component> (this)]
+        {
+            if (safe == nullptr) return;
+            if (auto* window = safe->findParentComponentOfClass<juce::DocumentWindow>())
+                if (! window->isUsingNativeTitleBar()) window->setUsingNativeTitleBar (true);
+            if (auto* editor = dynamic_cast<Editor*> (safe.getComponent()))
+                if (editor->isShowing()) editor->table.grabKeyboardFocus();
+        });
     }
 
     // ---------- arrastrar hacia dentro ----------

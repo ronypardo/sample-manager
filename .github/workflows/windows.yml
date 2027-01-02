@@ -26,6 +26,9 @@ jobs:
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\SampleManager.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Comprobar que el programa instalado abre
+        shell: pwsh
+        run: ./prueba/abrir.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: SampleManager-Instalador
