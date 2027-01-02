@@ -14,6 +14,9 @@ public static class W {
   [StructLayout(LayoutKind.Sequential)] public struct R { public int l,t,r,b; }
 }
 "@
+# Una pantalla como la de un equipo normal, para comprobar que maximizada la llena
+try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "no se pudo cambiar la resolucion: $_" }
+Add-Type -AssemblyName System.Windows.Forms
 Start-Process "salida\SampleManager-Instalador.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
 function Probar($caso) {
   $p = Start-Process "$env:ProgramFiles\Sample Manager\Sample Manager.exe" -PassThru
@@ -37,7 +40,9 @@ function Probar($caso) {
     $r = New-Object W+R; [void][W]::GetWindowRect($script:ventana, [ref]$r); $w = $r.r - $r.l; $a = $r.b - $r.t
     $p.Refresh()
     Write-Host "$caso : maximizada ${w}x$a, maximizada=$([W]::IsZoomed($script:ventana)), responde=$($p.Responding)"
-    if (-not [W]::IsZoomed($script:ventana) -or $w * $a -lt $script:mejor -or -not $p.Responding) { throw "$caso : no se puede maximizar" }
+    $pantalla = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    Write-Host "$caso : pantalla $($pantalla.Width)x$($pantalla.Height)"
+    if (-not [W]::IsZoomed($script:ventana) -or $w -lt $pantalla.Width -or $a -lt $pantalla.Height -or -not $p.Responding) { throw "$caso : no se puede maximizar" }
     # La segunda vuelta se cierra maximizada: la siguiente debe abrir asi
     if ($caso -ne "con carpetas guardadas") { [void][W]::ShowWindow($script:ventana, 9); Start-Sleep 2 }
   }
